@@ -51,6 +51,12 @@ interface McpTransport {
     /** The headers the next message would carry, header rules applied. */
     fun nextHeaders(): Map<String, String>
 
+    /** The session id the server assigned, where the transport carries one in a header. */
+    fun currentSessionId(): String?
+
+    /** Where messages are posted now, after redirects or the SSE endpoint event. */
+    fun messageEndpoint(): String?
+
     /**
      * Response headers seen on this session's own origin, latest value per
      * name, names lowercased. What `{response:Name}` in a header rule reads.

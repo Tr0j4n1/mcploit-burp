@@ -110,6 +110,11 @@ class SseTransport(
 
     override fun capturedHeaders(): Map<String, String> = HashMap(captured)
 
+    /** This transport keeps its session in the endpoint URL, not a header. */
+    override fun currentSessionId(): String? = null
+
+    override fun messageEndpoint(): String? = endpointReady.getNow(null)
+
     override fun open() {
         running = true
         val thread = Thread({ readStream() }, "mcploit-sse-reader")

@@ -111,6 +111,25 @@ Credentials are withheld if a redirect carries a request off the origin you
 typed, and the Log tab says so when it happens. The same applies to an SSE
 server whose `endpoint` event advertises another origin.
 
+**Multiple connections.** Each connection gets its own tab, numbered as
+Repeater numbers its tabs and named after the server once connected, for
+example `1 · shop` and `2 · 127.0.0.1:9000`. The `+` tab opens another,
+starting from the settings of the tab you were on, so a second session to the
+same server is one click away. `×` closes a tab and disconnects only that
+connection. There is always at least one tab.
+
+Every tab is a complete client: its own session, catalog, request and response
+panes, `Headers` rules and Log, and its own worker thread, so a slow call on
+one server never holds up another. Custom tools, resources and prompts are
+shared by all tabs. Lines in Burp's extension output start with the tab's
+name, and so do the Repeater tabs MCPloit opens.
+
+`Send to MCPloit` on Burp's right-click menu names the tab the call will go
+to. It picks the connection whose session id the request carries, then the
+one whose message endpoint matches the request URL (on the SSE transport that
+includes the session in the query), then the same server and path, then the
+same server, and otherwise the tab in front.
+
 **Enumerate.** On connect the extension runs `tools/list`, `resources/list`,
 `resources/templates/list` and `prompts/list`, following `nextCursor` pagination
 on each.
@@ -127,7 +146,7 @@ connection bar, or right-click the Selected item pane, to bring it back at any
 time: instructions decoded first, the full envelope below, and the HTTP
 exchange in the `HTTP exchange` tab.
 
-**Session headers.** The `Session headers` tab changes headers mid-session,
+**Headers.** Each connection's `Headers` tab changes headers mid-session,
 for every request from the next one on, without reconnecting. That includes
 the requests sent to Repeater, Intruder and Organizer and the `HTTP` preview.
 Each rule sets or removes one header, and a rule beats both the connection's
@@ -263,7 +282,8 @@ extension: build it in the editor, open the `HTTP` tab, and right-click.
 call, in Repeater, Proxy history, the site map or the HTTP tabs above, and open
 Extensions > MCPloit Client.
 
-- `Send to MCPloit` loads the call into the tab. A `tools/call` or
+- `Send to MCPloit` loads the call into the connection it belongs to (see
+  Multiple connections). A `tools/call` or
   `prompts/get` naming something in the current catalog selects it and loads
   its arguments, a `resources/read` loads its URI, and anything else goes to
   the raw method row. Edit in Repeater, then bring the call back here to send
@@ -299,15 +319,17 @@ mcp/McpTransport.kt          transport interface, SSE frame parsing
 mcp/StreamableHttpTransport.kt
 mcp/SseTransport.kt          background stream reader, id correlation
 mcp/McpSession.kt            handshake, catalog enumeration, typed calls
+mcp/ConnectionRouter.kt      which connection a request from Burp belongs to
 mcp/MarkedJson.kt            body serialisation that records Intruder positions
 mcp/CustomCatalog.kt         custom tools, resources and prompts, saved in preferences
 mcp/HeaderOverrides.kt       session header rules and their placeholders
 ui/CustomEntryDialog.kt      the form that creates and edits them
-ui/HeadersPanel.kt           the Session headers tab
+ui/HeadersPanel.kt           a connection's Headers tab
 intruder/JsonStringEscapeProcessor.kt
                              Intruder payload processor for JSON strings
 ui/SchemaSkeleton.kt         JSON Schema to argument skeleton
-ui/McpClientTab.kt           the tab
+ui/McploitTab.kt             the suite tab: one tab per connection, + and close
+ui/ConnectionPanel.kt        one connection: catalog, request, response, log
 ui/SendToMcploitMenu.kt      MCPloit's items in Burp's right-click Extensions menu
 ```
 
