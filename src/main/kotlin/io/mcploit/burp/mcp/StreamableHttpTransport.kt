@@ -3,7 +3,6 @@ package io.mcploit.burp.mcp
 import burp.api.montoya.MontoyaApi
 import burp.api.montoya.http.message.HttpRequestResponse
 import burp.api.montoya.http.message.requests.HttpRequest
-import burp.api.montoya.http.message.responses.HttpResponse
 import com.google.gson.JsonObject
 import java.net.URI
 import java.net.http.HttpClient
@@ -81,7 +80,15 @@ class StreamableHttpTransport(
         // Stateless. The session is established by the initialize exchange.
     }
 
+    @Volatile
+    private var lastPair: HttpRequestResponse? = null
+
     override fun lastRequest(): HttpRequest? = last
+
+    override fun lastExchange(): HttpRequestResponse? = lastPair
+
+    override fun buildRequest(body: String): HttpRequest =
+        burpRequest("POST", currentUrl, body, messageHeaders())
 
     override fun close() {
         val id = sessionId ?: return
@@ -255,9 +262,7 @@ class StreamableHttpTransport(
         // Built for Repeater and the site map, not for sending: Burp cannot send
         // it and receive the streaming reply. withHeaderSet keeps the template's
         // single Accept from being duplicated.
-        var burpRequest = HttpRequest.httpRequestFromUrl(target).withMethod(method)
-        if (body != null) burpRequest = burpRequest.withBody(body)
-        headers.forEach { (key, value) -> burpRequest = burpRequest.withHeaderSet(key, value) }
+        val burpRequest = burpRequest(method, target, body, headers)
         last = burpRequest
 
         val builder = java.net.http.HttpRequest.newBuilder()
@@ -298,23 +303,19 @@ class StreamableHttpTransport(
     }
 
     /**
-     * Adds the exchange to Burp's site map so the operator can still see it, and
+     * Keeps the exchange for the HTTP exchange view and adds it to Burp's site
+     * map so the operator can still see it, and
      * pivot from it, even though it never went through the proxy. Entirely best
      * effort: a parsing hiccup here must never fail the actual MCP call.
      */
     private fun mirrorToSiteMap(request: HttpRequest, response: RawResponse) {
         try {
-            val raw = StringBuilder("HTTP/1.1 ${response.status}\r\n")
-            response.headers.forEach { (key, value) ->
-                // Header keys here are already lowercased. Drop the framing
-                // headers: the body is fully read, so a stale Content-Length
-                // would only make Burp truncate the site-map view.
-                if (key !in FRAMING_HEADERS) raw.append(key).append(": ").append(value).append("\r\n")
-            }
-            raw.append("\r\n").append(response.body)
-
-            val burpResponse: HttpResponse = HttpResponse.httpResponse(raw.toString())
-            api.siteMap().add(HttpRequestResponse.httpRequestResponse(request, burpResponse))
+            val exchange = HttpRequestResponse.httpRequestResponse(
+                request,
+                burpResponse(response.status, response.headers, response.body),
+            )
+            lastPair = exchange
+            api.siteMap().add(exchange)
         } catch (ignored: Exception) {
             // Visibility is a convenience, never a correctness requirement.
         }

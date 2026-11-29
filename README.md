@@ -6,11 +6,21 @@ and hand-craft calls against it from inside Burp.
 This is the interaction half only. No detectors, no scanning, no payload library.
 It is Repeater for a protocol Burp does not natively understand.
 
+## Credits
+
+Built from [MCPloit](https://github.com/Heisenbergg4/mcploit) by
+[Heisenbergg4](https://github.com/Heisenbergg4), the command-line MCP security
+testing toolkit this extension was made from. MCPloit covers enumeration,
+scanning, source auditing and exploitation from the terminal; this extension
+brings its interactive client into Burp. The credit also appears in the
+extension's About tab and in its output when it loads.
+
 ## Why it lives in Burp
 
 Every client-to-server message is built as a Burp `HttpRequest`, so it can be
-pushed to Repeater with one button, and every completed exchange is mirrored
-into the site map (Target > Site map) for inspection and pivoting. There is no
+sent to Repeater, Intruder or Organizer from the tab, and every completed
+exchange is mirrored into the site map (Target > Site map) for inspection and
+pivoting. There is no
 proxy to configure and no CA to trust.
 
 The actual send runs on the JDK HTTP client rather than `api.http().sendRequest`.
@@ -104,9 +114,83 @@ argument box as its `params`, verbatim. Use it for methods this UI does not wrap
 `logging/setLevel`, `completion/complete`, `resources/subscribe`, or anything
 non-standard a given server has bolted on.
 
-**Send last to Repeater.** Pushes the most recent HTTP request into a Repeater
-tab, for byte-level edits the JSON editor will not let you express: malformed
-envelopes, duplicated headers, wrong content types.
+**Send to Burp tools.** The Request row and the Raw method row each have a
+`Send to ▾` menu. It builds the call the editor holds right now as an HTTP
+request on the live session, without sending it from here:
+
+- `Repeater` opens it in a Repeater tab named after the tool, for byte-level
+  edits the JSON editor will not let you express: malformed envelopes,
+  duplicated headers, wrong content types.
+- `Intruder` opens it with every argument value already marked as a payload
+  position: string contents between their quotes, numbers, booleans and nulls
+  whole. For a resource it marks the URI, and for a raw method every value in
+  the params. Keys and the envelope are left alone.
+- `Organizer` files it for notes and follow-up.
+- `Repeater: the last request actually sent` is the old "Send last to
+  Repeater": the exact request of the most recent exchange.
+
+**JSON string escape.** A payload containing a quote, a backslash or a newline,
+dropped raw into a JSON string, breaks the envelope, and the server answers
+with a parse error instead of running the tool. In Intruder, add Payload
+processing > Invoke Burp extension > `MCPloit: JSON string escape` to keep each
+payload valid inside the string.
+
+**Send response to Comparer.** Sends the response pane to Comparer. Comparer
+keeps everything it is sent, so send two responses and diff them: the same
+tool with two different arguments, or the same call with and without a header.
+
+**HTTP tabs and other extensions.** The Request pane has an `HTTP` tab next to
+`Arguments`, and the Response pane has an `HTTP exchange` tab next to
+`Decoded`. Both are Burp's own message editors, so right-clicking inside them
+gives Burp's full menu: Send to Repeater, Intruder, Comparer and Organizer,
+Scanner on Professional, and the `Extensions` submenu, where every other
+installed extension adds its actions. That is how an MCP call reaches another
+extension: build it in the editor, open the `HTTP` tab, and right-click.
+
+- `HTTP` shows the request the editor would send right now, built from the
+  catalog selection or the raw method row (choose with `Build from`). It
+  rebuilds when you open it, change the selection, or press Refresh.
+- `HTTP exchange` shows the request and response of the last call actually
+  sent, side by side.
+
+**Right-click menus.** Every pane in the tab has one.
+
+- Tools, Resources and Prompts lists: Send to Repeater, Intruder or Organizer,
+  Show as HTTP request, copy the name or URI, copy the raw declaration as JSON,
+  and reset the arguments to the schema skeleton. Right-clicking a row selects
+  it first.
+- Argument editor: cut, copy, paste, Format JSON, the same Send to items for
+  the catalog call, and an `As raw method` submenu for the raw method row.
+- Response: copy, Send response to Comparer, Show HTTP exchange.
+- Selected item, raw method field and Log: copy and select all. The Log menu
+  adds Clear log.
+
+**Burp's Extensions menu.** Right-click any request whose body is a JSON-RPC
+call, in Repeater, Proxy history, the site map or the HTTP tabs above, and open
+Extensions > MCPloit Client.
+
+- `Send to MCPloit` loads the call into the tab. A `tools/call` or
+  `prompts/get` naming something in the current catalog selects it and loads
+  its arguments, a `resources/read` loads its URI, and anything else goes to
+  the raw method row. Edit in Repeater, then bring the call back here to send
+  it with full response decoding.
+- `Send to Intruder with argument values marked` sends that exact request,
+  headers untouched, with its argument values marked as positions. Useful
+  after editing a call by hand in Repeater.
+
+Requests sent from Burp's own tools:
+
+- carry the current `Mcp-Session-Id`. Stay connected while you use them.
+  Disconnect, Reconnect and Edit all end the session, after which the server
+  rejects the copies. Use Send to again after reconnecting to pick up the new id.
+- are sent by Burp's HTTP stack, so the streaming limitation described under
+  "Why it lives in Burp" applies. If Repeater shows no body for a
+  `text/event-stream` reply, add the endpoint to Burp's streaming responses
+  setting (under Settings > Network > HTTP in current versions).
+- get only an acknowledgement on the legacy `HTTP + SSE` transport, and the
+  `HTTP exchange` tab shows that acknowledgement too. The real answer arrives
+  on the stream this extension holds open, so read it in the `Decoded` tab or
+  the Log tab.
 
 **Log tab.** Raw JSON-RPC in both directions, plus transport events such as the
 negotiated session id and the SSE endpoint. Mirrored to the extension output
@@ -121,8 +205,12 @@ mcp/McpTransport.kt          transport interface, SSE frame parsing
 mcp/StreamableHttpTransport.kt
 mcp/SseTransport.kt          background stream reader, id correlation
 mcp/McpSession.kt            handshake, catalog enumeration, typed calls
+mcp/MarkedJson.kt            body serialisation that records Intruder positions
+intruder/JsonStringEscapeProcessor.kt
+                             Intruder payload processor for JSON strings
 ui/SchemaSkeleton.kt         JSON Schema to argument skeleton
 ui/McpClientTab.kt           the tab
+ui/SendToMcploitMenu.kt      MCPloit's items in Burp's right-click Extensions menu
 ```
 
 ## Known gaps

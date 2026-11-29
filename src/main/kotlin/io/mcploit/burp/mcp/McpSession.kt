@@ -1,12 +1,15 @@
 package io.mcploit.burp.mcp
 
 import burp.api.montoya.MontoyaApi
+import burp.api.montoya.core.Range
+import burp.api.montoya.http.message.HttpRequestResponse
 import burp.api.montoya.http.message.requests.HttpRequest
 import com.google.gson.JsonArray
+import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 
 const val CLIENT_NAME = "MCPloit"
-const val CLIENT_VERSION = "0.1.0"
+const val CLIENT_VERSION = "0.2.0"
 const val PREFERRED_PROTOCOL = "2025-06-18"
 
 /** Pages of one list method to walk before giving up on a server's paging. */
@@ -50,6 +53,17 @@ data class Catalog(
     val prompts: List<McpPrompt>,
 )
 
+/**
+ * A request built for another Burp tool rather than sent from here.
+ *
+ * [insertionPoints] are byte ranges into [request] covering the values the
+ * caller asked to mark, ready to hand to Intruder as payload positions.
+ */
+class PreparedRequest(
+    val request: HttpRequest,
+    val insertionPoints: List<Range>,
+)
+
 data class ServerInfo(
     val name: String,
     val version: String,
@@ -85,6 +99,8 @@ class McpSession(
         get() = transport?.name ?: "none"
 
     fun lastRequest(): HttpRequest? = transport?.lastRequest()
+
+    fun lastExchange(): HttpRequestResponse? = transport?.lastExchange()
 
     /** Performs transport setup plus the MCP initialize handshake. */
     fun connect(): ServerInfo {
@@ -392,6 +408,26 @@ class McpSession(
     }
 
     fun ping(): JsonObject = rawCallAllowingError("ping", null)
+
+    /**
+     * Builds, without sending, the HTTP request that would carry this call on
+     * the live session. Every leaf value under [markUnder] (an element inside
+     * [params], compared by identity) becomes an insertion point: string
+     * contents without their quotes, other literals whole.
+     *
+     * Does no I/O, so it is safe to call from the event thread.
+     */
+    fun prepare(method: String, params: JsonObject?, markUnder: JsonElement?): PreparedRequest {
+        val active = transport ?: throw McpTransportException("Not connected")
+        val message = JsonRpc.request(ids.next(), method, params)
+        val marked = MarkedJson.serialize(message, markUnder)
+        val request = active.buildRequest(marked.text)
+        val base = request.bodyOffset()
+        return PreparedRequest(
+            request = request,
+            insertionPoints = marked.byteSpans.map { (start, end) -> Range.range(base + start, base + end) },
+        )
+    }
 
     fun disconnect() {
         try {

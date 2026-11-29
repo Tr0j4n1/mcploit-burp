@@ -1,8 +1,12 @@
 package io.mcploit.burp.mcp
 
+import burp.api.montoya.core.ByteArray as BurpByteArray
+import burp.api.montoya.http.message.HttpRequestResponse
 import burp.api.montoya.http.message.requests.HttpRequest
+import burp.api.montoya.http.message.responses.HttpResponse
 import com.google.gson.JsonObject
 import java.net.URI
+import java.nio.charset.StandardCharsets
 
 /**
  * A channel that carries JSON-RPC messages to an MCP server.
@@ -30,7 +34,61 @@ interface McpTransport {
      */
     fun lastRequest(): HttpRequest?
 
+    /**
+     * The most recent completed exchange as Burp sees it, request and response
+     * together. Null before the first exchange.
+     */
+    fun lastExchange(): HttpRequestResponse?
+
+    /**
+     * The HTTP request that would carry [body] on this live session, built but
+     * not sent. Carries the current session id, protocol version and the
+     * operator's headers, so Repeater or Intruder can replay it as-is while the
+     * session stays open.
+     */
+    fun buildRequest(body: String): HttpRequest
+
     fun close()
+}
+
+/**
+ * Rebuilds a response the JDK client already read, for Burp's site map and
+ * message editors.
+ *
+ * Framing headers are dropped: the JDK has already de-chunked and fully read
+ * the body, so the original framing describes bytes Burp will never see, and a
+ * stale Content-Length in particular makes Burp truncate the body it renders.
+ * The body goes back as UTF-8 bytes for the same reason [burpRequest] does.
+ */
+internal fun burpResponse(status: Int, headers: Map<String, String>, body: String): HttpResponse {
+    val raw = StringBuilder("HTTP/1.1 ").append(status).append("\r\n")
+    headers.forEach { (key, value) ->
+        if (key.lowercase() !in FRAMING_HEADERS) raw.append(key).append(": ").append(value).append("\r\n")
+    }
+    raw.append("\r\n").append(body)
+    return HttpResponse.httpResponse(BurpByteArray.byteArray(*raw.toString().toByteArray(StandardCharsets.UTF_8)))
+}
+
+/**
+ * Builds the Burp-side copy of one exchange.
+ *
+ * The body goes in as UTF-8 bytes rather than through `withBody(String)`, so
+ * the copy Burp holds is byte-for-byte what the JDK client sends; the String
+ * overload leaves the charset to Burp. Byte-exact matters for Intruder, whose
+ * payload positions are byte offsets into this request.
+ */
+internal fun burpRequest(
+    method: String,
+    target: String,
+    body: String?,
+    headers: Map<String, String>,
+): HttpRequest {
+    var request = HttpRequest.httpRequestFromUrl(target).withMethod(method)
+    if (body != null) {
+        request = request.withBody(BurpByteArray.byteArray(*body.toByteArray(StandardCharsets.UTF_8)))
+    }
+    headers.forEach { (key, value) -> request = request.withHeaderSet(key, value) }
+    return request
 }
 
 /**
