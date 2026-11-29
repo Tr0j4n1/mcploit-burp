@@ -91,6 +91,8 @@ class ConnectionPanel(
     initialConfig: ConnectionConfig,
     /** Called whenever [title] may have changed. */
     private val onTitleChanged: (ConnectionPanel) -> Unit,
+    /** Brings this connection's tab to the front of the connection strip. */
+    private val onReveal: (ConnectionPanel) -> Unit = {},
 ) {
 
     private val worker = Executors.newSingleThreadExecutor { runnable ->
@@ -946,6 +948,7 @@ class ConnectionPanel(
      * effort: if Burp's layout differs, the call is still loaded, just unseen.
      */
     private fun reveal() {
+        onReveal(this)
         outerTabs.selectedIndex = 0
         try {
             var child: Component = component
@@ -1412,12 +1415,26 @@ class ConnectionPanel(
 
     // ---------------------------------------------------- connection strip
 
-    /** The strip's name for this tab: its number, then the server it talks to. */
+    /** A name the operator gave this tab, which replaces the automatic one. */
+    private var customName: String? = null
+
+    /**
+     * The strip's name for this tab. As in Repeater, a fresh tab is just its
+     * number; once it has a server, the server's name follows, so two tabs
+     * on one server stay told apart. A name the operator gave wins outright.
+     */
     fun title(): String {
+        customName?.let { return it }
         val name = session?.serverInfo?.name?.takeIf { it.isNotBlank() && it != "unknown" }
             ?: attemptedUrl?.let { hostOf(it) }
-            ?: "New"
+            ?: return number.toString()
         return "$number · $name"
+    }
+
+    /** Renames the tab. Blank goes back to the automatic name. */
+    fun rename(name: String?) {
+        customName = name?.trim()?.takeIf { it.isNotEmpty() }
+        onTitleChanged(this)
     }
 
     val isConnected: Boolean

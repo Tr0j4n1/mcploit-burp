@@ -70,19 +70,20 @@ class CustomEntryDialog(
         form.border = BorderFactory.createEmptyBorder(10, 12, 4, 12)
         var row = 0
 
-        val help = JLabel(
-            when (kind) {
-                CustomKind.TOOL ->
-                    "<html>Sent as <b>tools/call</b> under this name, whether or not the server lists it.<br>" +
-                        "The arguments are what the editor starts with; change them before each send.</html>"
-                CustomKind.RESOURCE ->
-                    "<html>Read with <b>resources/read</b>. Write <b>{placeholders}</b> for parts you will<br>" +
-                        "fill in before sending.</html>"
-                CustomKind.PROMPT ->
-                    "<html>Fetched with <b>prompts/get</b> under this name, whether or not the server<br>" +
-                        "lists it. MCP prompt arguments are strings.</html>"
-            }
-        )
+        val help = when (kind) {
+            CustomKind.TOOL -> helpText(
+                "Sent as tools/call under this name, whether or not the server lists it.",
+                "The arguments are what the editor starts with; change them before each send.",
+            )
+            CustomKind.RESOURCE -> helpText(
+                "Read with resources/read. Write {placeholders} for parts you will",
+                "fill in before sending.",
+            )
+            CustomKind.PROMPT -> helpText(
+                "Fetched with prompts/get under this name, whether or not the server",
+                "lists it. MCP prompt arguments are strings.",
+            )
+        }
         form.add(help, constraints(0, row++, width = 2))
 
         form.add(JLabel(if (kind == CustomKind.RESOURCE) "URI" else "Name"), constraints(0, row))

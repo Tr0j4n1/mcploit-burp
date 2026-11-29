@@ -15,7 +15,6 @@ import javax.swing.BorderFactory
 import javax.swing.DefaultCellEditor
 import javax.swing.JButton
 import javax.swing.JComboBox
-import javax.swing.JLabel
 import javax.swing.JMenuItem
 import javax.swing.JPanel
 import javax.swing.JPopupMenu
@@ -85,15 +84,15 @@ class HeadersPanel(
             rulesModel.rowCount = 0
         }
 
-        val help = JLabel(
-            "<html>Rules apply to every request from the next one on, without reconnecting, including " +
-                "requests sent to Repeater, Intruder and Organizer. The handshake (initialize) is sent without " +
-                "them, and Disconnect still ends the real session.<br>" +
-                "In a value, <b>{session}</b> is the Mcp-Session-Id the server assigned and " +
-                "<b>{response:Name}</b> is the latest value of response header Name, so " +
-                "<b>Mcp-Session-Id: {session}-x</b> follows the server even if it rotates the id. " +
-                "A rule whose placeholder has no value yet is skipped. Later rules win. " +
-                "Rules last across reconnects until cleared, but not across Burp restarts.</html>"
+        val help = helpText(
+            "Rules apply to every request from the next one on, without reconnecting, including requests sent to",
+            "Repeater, Intruder and Organizer. The handshake (initialize) is sent without them, and Disconnect still",
+            "ends the real session.",
+            "",
+            "In a value, {session} is the Mcp-Session-Id the server assigned, and {response:Name} is the latest value",
+            "of response header Name, so Mcp-Session-Id: {session}-x follows the server even if it rotates the id.",
+            "A rule whose placeholder has no value yet is skipped. Later rules win. Rules last across reconnects",
+            "until cleared, but not across Burp restarts.",
         )
         help.border = BorderFactory.createEmptyBorder(6, 8, 6, 8)
 

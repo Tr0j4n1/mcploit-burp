@@ -6,18 +6,21 @@ import io.mcploit.burp.mcp.ConnectionConfig
 import io.mcploit.burp.mcp.ConnectionRouter
 import io.mcploit.burp.mcp.CustomCatalog
 import java.awt.BorderLayout
-import java.awt.FlowLayout
-import java.awt.Insets
-import javax.swing.BorderFactory
-import javax.swing.JButton
-import javax.swing.JLabel
+import java.awt.CardLayout
+import java.awt.event.MouseEvent
+import javax.swing.JMenuItem
 import javax.swing.JPanel
-import javax.swing.JTabbedPane
+import javax.swing.JPopupMenu
 import javax.swing.SwingUtilities
 
 /**
- * The MCPloit suite tab: one tab per MCP connection, as Repeater has one per
- * request, and a `+` tab that opens another.
+ * The MCPloit suite tab: one tab per MCP connection, in a strip drawn and
+ * handled the way Repeater's is (see [ConnectionTabStrip]).
+ *
+ *  - A fresh tab is just its number; once connected, the server's name follows.
+ *  - The close cross shows on the selected tab and the one under the mouse.
+ *  - Double-click a tab, or right-click it, to rename it.
+ *  - `+` after the last tab opens another.
  *
  * Each connection is a [ConnectionPanel] with its own session, so several
  * servers, or several sessions to one server, stay connected side by side.
@@ -31,57 +34,55 @@ class McploitTab(private val api: MontoyaApi) {
         api.logging().logToOutput(line)
     }.also { it.load() }
 
-    private val strip = JTabbedPane()
-
-    /** Stands in for the `+` tab, which is never shown as content. */
-    private val plusTab = JPanel()
-
     private val panels = mutableListOf<ConnectionPanel>()
-    private val titles = HashMap<ConnectionPanel, JLabel>()
+    private var selectedIndex = -1
     private var nextNumber = 1
 
     /** The connection tab last in front, which a new tab copies its settings from. */
     private var lastSelected: ConnectionPanel? = null
 
-    /** Set while tabs are added or removed in code, so the `+` tab is not taken for a click. */
-    private var rearranging = false
+    private val cards = CardLayout()
+    private val content = JPanel(cards)
+
+    private val strip = ConnectionTabStrip(object : ConnectionTabStrip.Listener {
+        override fun tabSelected(index: Int) = select(index)
+        override fun tabClosed(index: Int) = closeConnection(panels[index])
+        override fun tabRenamed(index: Int, name: String) = panels[index].rename(name)
+        override fun tabMenu(index: Int, event: MouseEvent) = showMenu(panels[index], event)
+        override fun addPressed() {
+            addConnection(openDialog = true)
+        }
+    }, burpFont = {
+        try {
+            api.userInterface().currentDisplayFont()
+        } catch (e: Exception) {
+            null
+        }
+    })
 
     val component: JPanel = JPanel(BorderLayout())
 
     init {
-        component.add(strip, BorderLayout.CENTER)
-        strip.addTab("+", plusTab)
-        strip.setToolTipTextAt(0, "New connection")
+        component.add(strip, BorderLayout.NORTH)
+        component.add(content, BorderLayout.CENTER)
         addConnection(openDialog = false)
-
-        strip.addChangeListener {
-            if (rearranging) return@addChangeListener
-            val selected = strip.selectedComponent
-            if (selected === plusTab) {
-                addConnection(openDialog = true)
-            } else {
-                lastSelected = panels.firstOrNull { it.component === selected }
-            }
-        }
     }
 
     // ------------------------------------------------------------- tabs
 
     private fun addConnection(openDialog: Boolean): ConnectionPanel {
         val template = lastSelected?.currentConfig() ?: ConnectionConfig()
-        val panel = ConnectionPanel(api, custom, nextNumber++, template) { updateTitle(it) }
+        val panel = ConnectionPanel(
+            api = api,
+            custom = custom,
+            number = nextNumber++,
+            initialConfig = template,
+            onTitleChanged = { refreshStrip() },
+            onReveal = { select(panels.indexOf(it)) },
+        )
         panels.add(panel)
-
-        rearranging = true
-        try {
-            val index = strip.indexOfComponent(plusTab)
-            strip.insertTab(panel.title(), null, panel.component, null, index)
-            strip.setTabComponentAt(index, tabHeader(panel))
-            strip.selectedIndex = index
-        } finally {
-            rearranging = false
-        }
-        lastSelected = panel
+        content.add(panel.component, cardKey(panel))
+        select(panels.size - 1)
 
         // After this event, so the new tab is on screen behind the dialog.
         if (openDialog) SwingUtilities.invokeLater { panel.openNewConnectionDialog() }
@@ -89,62 +90,54 @@ class McploitTab(private val api: MontoyaApi) {
     }
 
     private fun closeConnection(panel: ConnectionPanel) {
-        val index = strip.indexOfComponent(panel.component)
+        val index = panels.indexOf(panel)
         if (index < 0) return
         panel.close()
+        content.remove(panel.component)
+        panels.removeAt(index)
+        if (lastSelected === panel) lastSelected = null
 
-        rearranging = true
-        try {
-            strip.removeTabAt(index)
-            panels.remove(panel)
-            titles.remove(panel)
-            if (lastSelected === panel) lastSelected = null
-
-            // The neighbour to the left, or failing that the right: never `+`.
-            if (panels.isNotEmpty()) {
-                val neighbour = panels[(index - 1).coerceIn(0, panels.size - 1)]
-                strip.selectedComponent = neighbour.component
-                lastSelected = neighbour
-            }
-        } finally {
-            rearranging = false
+        if (panels.isEmpty()) {
+            addConnection(openDialog = false)
+            return
         }
-
-        if (panels.isEmpty()) addConnection(openDialog = false)
+        // The neighbour to the left, or failing that the right.
+        select((index - 1).coerceIn(0, panels.size - 1))
     }
 
-    /**
-     * The tab's label plus a close button. The label has no listeners of its
-     * own, so a click on it still reaches the tabbed pane and selects the tab.
-     */
-    private fun tabHeader(panel: ConnectionPanel): JPanel {
-        val header = JPanel(FlowLayout(FlowLayout.LEFT, 0, 0))
-        header.isOpaque = false
-
-        val label = JLabel(panel.title())
-        label.border = BorderFactory.createEmptyBorder(0, 0, 0, 6)
-        titles[panel] = label
-
-        val close = JButton("×")
-        close.toolTipText = "Close this connection"
-        close.isBorderPainted = false
-        close.isContentAreaFilled = false
-        close.isFocusable = false
-        close.margin = Insets(0, 2, 0, 2)
-        close.addActionListener { closeConnection(panel) }
-
-        header.add(label)
-        header.add(close)
-        return header
+    private fun select(index: Int) {
+        if (index !in panels.indices) return
+        selectedIndex = index
+        val panel = panels[index]
+        lastSelected = panel
+        cards.show(content, cardKey(panel))
+        refreshStrip()
     }
 
-    private fun updateTitle(panel: ConnectionPanel) {
-        val title = panel.title()
-        titles[panel]?.text = title
-        val index = strip.indexOfComponent(panel.component)
-        if (index >= 0) strip.setTitleAt(index, title)
-        strip.revalidate()
-        strip.repaint()
+    private fun refreshStrip() {
+        strip.titles = panels.map { it.title() }
+        strip.selectedIndex = selectedIndex
+    }
+
+    private fun cardKey(panel: ConnectionPanel): String = "connection-${panel.number}"
+
+    private fun showMenu(panel: ConnectionPanel, event: MouseEvent) {
+        val menu = JPopupMenu()
+        menu.add(menuItem("Rename tab") { strip.startRename(panels.indexOf(panel)) })
+        menu.add(menuItem("Close tab") { closeConnection(panel) })
+        menu.add(
+            menuItem("Close other tabs", panels.size > 1) {
+                panels.filter { it !== panel }.forEach { closeConnection(it) }
+            }
+        )
+        menu.show(event.component, event.x, event.y)
+    }
+
+    private fun menuItem(label: String, enabled: Boolean = true, action: () -> Unit): JMenuItem {
+        val item = JMenuItem(label)
+        item.isEnabled = enabled
+        item.addActionListener { action() }
+        return item
     }
 
     // ------------------------------------------------------------ routing
@@ -155,14 +148,16 @@ class McploitTab(private val api: MontoyaApi) {
      * front gets it.
      */
     fun connectionFor(sessionId: String?, url: String?): ConnectionPanel {
-        val selected = panels.indexOfFirst { it.component === strip.selectedComponent }
-            .let { if (it >= 0) it else panels.indexOf(lastSelected).coerceAtLeast(0) }
-        val index = ConnectionRouter.pick(panels.map { it.routingTarget() }, sessionId, url, selected)
+        val front = if (selectedIndex in panels.indices) selectedIndex else panels.indexOf(lastSelected).coerceAtLeast(0)
+        val index = ConnectionRouter.pick(panels.map { it.routingTarget() }, sessionId, url, front)
         return panels[index]
     }
 
     /** Every open connection, in tab order. */
     fun connections(): List<ConnectionPanel> = panels.toList()
+
+    /** The connection whose tab is in front. */
+    fun selectedConnection(): ConnectionPanel? = panels.getOrNull(selectedIndex)
 
     fun shutdown() {
         panels.forEach { it.shutdown() }
