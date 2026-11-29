@@ -66,6 +66,26 @@ Burp > Extensions > Installed > Add > Extension type: Java > select the jar.
 
 A new top-level **MCPloit** tab appears.
 
+Prebuilt jars, each with its SHA-256, are on the
+[Releases](https://github.com/Tr0j4n1/mcploit-burp/releases) page.
+
+## Releasing
+
+Releases are automatic. To ship a new version:
+
+1. Set the same version in `build.gradle.kts` (`version = "0.3.0"`) and in
+   `CLIENT_VERSION` in `mcp/McpSession.kt`.
+2. Merge to `main`.
+
+The Release workflow sees a version with no tag yet, builds and checks the jar,
+tags the merge commit `v0.3.0` and publishes the release with the jar and its
+SHA-256. A merge that leaves the version alone releases nothing. A version with
+a hyphen, such as `0.3.0-rc1`, is published as a pre-release.
+
+Pushing a tag by hand (`git tag v0.3.0 && git push origin v0.3.0`), or running
+the workflow from the Actions tab, still works for re-releasing a version or
+releasing an older commit.
+
 ## Use
 
 **Connect.** Enter the server URL and pick a transport.

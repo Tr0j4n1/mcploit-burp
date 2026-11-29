@@ -1,13 +1,22 @@
 name: Release
 
-# Tag the commit you want to ship and push the tag:
+# Releases happen on their own. Bump the version in build.gradle.kts and
+# CLIENT_VERSION in McpSession.kt, merge to main, and this workflow builds the
+# jar, tags the merge commit v<version> and publishes the release. A push to
+# main whose version is already tagged is left alone, so a merge that does not
+# bump the version releases nothing.
 #
-#   git tag v0.1.0 && git push origin v0.1.0
+# Pushing a tag by hand still works, for re-releasing or releasing an older
+# commit:
 #
-# A tag whose name carries a pre-release suffix (v0.2.0-rc1) is published as a
-# GitHub pre-release rather than as the latest version.
+#   git tag v0.2.0 && git push origin v0.2.0
+#
+# A version carrying a pre-release suffix (0.3.0-rc1) is published as a GitHub
+# pre-release rather than as the latest version.
 on:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -16,43 +25,81 @@ on:
         description: 'Existing tag to build and release, for example v0.1.0'
         required: true
 
-# The default token is read-only on this repository. Creating a release and
-# uploading the jar both write, and nothing here needs any other scope.
+# The default token is read-only on this repository. Creating a release, its
+# tag and uploading the jar all write, and nothing here needs any other scope.
+# A tag created with this token does not start another run of this workflow,
+# so an automatic release does not trigger itself a second time.
 permissions:
   contents: write
+
+# One release at a time. Two merges in quick succession would otherwise race to
+# create the same tag, and the loser would fail halfway through publishing.
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Check out the tagged commit
+      - name: Check out the commit to release
         uses: actions/checkout@v7
         with:
-          # A dispatch run has no tag ref of its own, so take the one asked for.
-          ref: ${{ github.event.inputs.tag || github.ref_name }}
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6
-        with:
-          # This repository ships no wrapper, so the version is pinned here
-          # instead. Keep it in step with the version named in the README.
-          gradle-version: '8.10.2'
+          # The exact commit that started the run rather than the branch tip,
+          # which may have moved on since. A dispatch run has no commit of its
+          # own, so take the tag asked for.
+          ref: ${{ github.event.inputs.tag || github.sha }}
 
       - name: Resolve the release version
         id: release
+        env:
+          # Through the environment rather than pasted into the script, so a
+          # tag name is never parsed as shell.
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
           set -euo pipefail
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+
+          if [[ -n "${INPUT_TAG:-}" ]]; then
+            TAG="$INPUT_TAG"
+            MODE=manual
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="$GITHUB_REF_NAME"
+            MODE=manual
+          else
+            # A push to main: the version in the source names the release.
+            TAG="v$(grep -oP '^version\s*=\s*"\K[^"]+' build.gradle.kts)"
+            MODE=auto
+          fi
           VERSION="${TAG#v}"
+
+          SKIP=false
+          if [[ "$MODE" == auto ]]; then
+            # ls-remote exits 0 when the tag exists and 2 when it does not.
+            # Anything else is a failure to ask, which must not be mistaken for
+            # "not released yet".
+            set +e
+            git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null
+            found=$?
+            set -e
+            case "$found" in
+              0)
+                echo "::notice::$TAG is already released. Bump the version in build.gradle.kts and CLIENT_VERSION to publish a new one."
+                SKIP=true
+                ;;
+              2)
+                echo "$TAG is not tagged yet, releasing it"
+                ;;
+              *)
+                echo "::error::Could not list the tags on origin (git exited $found)"
+                exit 1
+                ;;
+            esac
+          fi
+
           echo "tag=$TAG"         >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "skip=$SKIP"       >> "$GITHUB_OUTPUT"
           # A hyphen is the semver pre-release marker: v0.2.0-rc1, v1.0.0-beta.
           if [[ "$VERSION" == *-* ]]; then
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
@@ -60,7 +107,23 @@ jobs:
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Set up JDK 17
+        if: steps.release.outputs.skip != 'true'
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        if: steps.release.outputs.skip != 'true'
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          # This repository ships no wrapper, so the version is pinned here
+          # instead. Keep it in step with the version named in the README.
+          gradle-version: '8.10.2'
+
       - name: Check the tag matches the versions in the source
+        if: steps.release.outputs.skip != 'true'
         run: |
           set -euo pipefail
           VERSION='${{ steps.release.outputs.version }}'
@@ -88,9 +151,11 @@ jobs:
           exit $fail
 
       - name: Build
+        if: steps.release.outputs.skip != 'true'
         run: gradle --no-daemon shadowJar
 
       - name: Check the jar is loadable by Burp
+        if: steps.release.outputs.skip != 'true'
         run: |
           set -euo pipefail
           JAR=build/libs/mcploit-burp.jar
@@ -117,6 +182,7 @@ jobs:
           echo "gson relocation OK"
 
       - name: Stage the artifact
+        if: steps.release.outputs.skip != 'true'
         id: artifact
         run: |
           set -euo pipefail
@@ -132,6 +198,7 @@ jobs:
           ls -l
 
       - name: Write the release notes
+        if: steps.release.outputs.skip != 'true'
         run: |
           set -euo pipefail
           VERSION='${{ steps.release.outputs.version }}'
@@ -171,6 +238,7 @@ jobs:
           cat notes.md
 
       - name: Publish the release
+        if: steps.release.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -187,7 +255,10 @@ jobs:
               --clobber
             gh release edit "$TAG" --notes-file notes.md
           else
+            # --target only applies when the tag does not exist yet, which is
+            # the automatic case: the release then tags the commit it built.
             gh release create "$TAG" \
+              --target "$(git rev-parse HEAD)" \
               --title "MCPloit Client $TAG" \
               --notes-file notes.md \
               --prerelease='${{ steps.release.outputs.prerelease }}' \
