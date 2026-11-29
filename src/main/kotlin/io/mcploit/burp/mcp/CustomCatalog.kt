@@ -38,6 +38,22 @@ class CustomCatalog(
     val resources = mutableListOf<McpResource>()
     val prompts = mutableListOf<McpPrompt>()
 
+    /** One per open connection, so an edit in one tab shows in all of them. */
+    private val listeners = mutableListOf<() -> Unit>()
+
+    fun addListener(listener: () -> Unit) {
+        listeners.add(listener)
+    }
+
+    fun removeListener(listener: () -> Unit) {
+        listeners.remove(listener)
+    }
+
+    /** Tells every open connection to re-render after an add, edit or delete. */
+    fun notifyChanged() {
+        listeners.toList().forEach { it() }
+    }
+
     fun load() {
         val text = try {
             store?.getString(KEY)

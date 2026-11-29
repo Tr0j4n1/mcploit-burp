@@ -96,6 +96,10 @@ class StreamableHttpTransport(
 
     override fun nextHeaders(): Map<String, String> = messageHeaders(true)
 
+    override fun currentSessionId(): String? = sessionId
+
+    override fun messageEndpoint(): String = currentUrl
+
     override fun capturedHeaders(): Map<String, String> = HashMap(captured)
 
     override fun close() {

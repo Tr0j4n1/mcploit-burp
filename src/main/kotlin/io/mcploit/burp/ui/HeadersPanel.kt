@@ -34,7 +34,7 @@ private const val ACTION_SET = "Set"
 private const val ACTION_REMOVE = "Remove"
 
 /**
- * The Session headers tab: header rules applied to every request from the
+ * The Headers tab of one connection: header rules applied to every request from the
  * next one on, without reconnecting, beside what the session sends and what
  * the server sends back.
  *

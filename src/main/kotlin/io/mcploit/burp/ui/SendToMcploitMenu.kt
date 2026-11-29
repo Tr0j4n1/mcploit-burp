@@ -25,7 +25,7 @@ import javax.swing.JMenuItem
  */
 class SendToMcploitMenu(
     private val api: MontoyaApi,
-    private val tab: McpClientTab,
+    private val tab: McploitTab,
 ) : ContextMenuItemsProvider {
 
     private class Call(val envelope: JsonObject, val method: String, val params: JsonObject?)
@@ -39,15 +39,29 @@ class SendToMcploitMenu(
 
         val call = parseCall(request) ?: return emptyList()
 
-        val load = JMenuItem("Send to MCPloit (${call.method})")
+        // Chosen now, so the menu says where the call will land: with several
+        // connections open, the tab that can send it is not always the one in
+        // front.
+        val target = tab.connectionFor(
+            sessionId = readOrNull { request.headerValue("Mcp-Session-Id") },
+            url = readOrNull { request.url() },
+        )
+        val load = JMenuItem("Send to MCPloit: ${target.title()} (${call.method})")
         load.addActionListener {
-            tab.loadCall(call.method, call.params, event.toolType().toolName())
+            target.loadCall(call.method, call.params, event.toolType().toolName())
         }
 
         val intruder = JMenuItem("Send to Intruder with argument values marked")
         intruder.addActionListener { sendToIntruder(request, call) }
 
         return listOf(load, intruder)
+    }
+
+    /** A request read that may fail on an odd message, which must not cost the whole menu. */
+    private fun readOrNull(read: () -> String?): String? = try {
+        read()
+    } catch (e: Exception) {
+        null
     }
 
     /**

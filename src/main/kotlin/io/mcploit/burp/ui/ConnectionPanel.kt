@@ -6,12 +6,12 @@ import burp.api.montoya.http.message.HttpRequestResponse
 import burp.api.montoya.http.message.requests.HttpRequest
 import burp.api.montoya.http.message.responses.HttpResponse
 import burp.api.montoya.intruder.HttpRequestTemplate
-import burp.api.montoya.persistence.Preferences
 import burp.api.montoya.ui.editor.EditorOptions
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import io.mcploit.burp.mcp.CLIENT_VERSION
 import io.mcploit.burp.mcp.Catalog
+import io.mcploit.burp.mcp.ConnectionRouter
 import io.mcploit.burp.mcp.ConnectionConfig
 import io.mcploit.burp.mcp.Json
 import io.mcploit.burp.mcp.McpPrompt
@@ -31,6 +31,7 @@ import java.awt.FlowLayout
 import java.awt.Font
 import java.awt.Point
 import java.awt.Toolkit
+import java.net.URI
 import java.awt.datatransfer.StringSelection
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
@@ -73,19 +74,39 @@ private const val PREVIEW_RAW = 1
 private const val LOG_MAX_CHARS = 2_000_000
 private const val LOG_KEEP_CHARS = 1_500_000
 
-class McpClientTab(private val api: MontoyaApi) {
+/**
+ * One MCP connection: its own session, catalog, request and response panes,
+ * header rules and log. [McploitTab] holds one of these per connection tab.
+ *
+ * Each panel has its own worker thread, so a slow call on one server never
+ * holds up another. Custom entries are the one thing shared between panels.
+ */
+class ConnectionPanel(
+    private val api: MontoyaApi,
+    /** Shared by every panel, so an entry added in one tab shows in all of them. */
+    private val custom: CustomCatalog,
+    /** The tab's number in the connection strip, as Repeater numbers its tabs. */
+    val number: Int,
+    /** What a new connection dialog in this tab starts from. */
+    initialConfig: ConnectionConfig,
+    /** Called whenever [title] may have changed. */
+    private val onTitleChanged: (ConnectionPanel) -> Unit,
+) {
 
     private val worker = Executors.newSingleThreadExecutor { runnable ->
-        val thread = Thread(runnable, "mcploit-worker")
+        val thread = Thread(runnable, "mcploit-worker-$number")
         thread.isDaemon = true
         thread
     }
 
     private var session: McpSession? = null
 
+    /** The URL last connected to, or tried, so a disconnected tab still says which server it was. */
+    private var attemptedUrl: String? = null
+
     // Connection bar. Two states: a single button when idle, a live summary
     // plus session controls once connected.
-    private var pendingConfig = ConnectionConfig()
+    private var pendingConfig = initialConfig
     private val newConnectionButton = JButton("New Connection")
     private val urlLabel = JLabel()
     private val serverLabel = JLabel()
@@ -122,13 +143,10 @@ class McpClientTab(private val api: MontoyaApi) {
     private val logArea = JTextArea()
     private val outerTabs = JTabbedPane()
 
-    /** Entries the operator defined, saved in Burp's preferences. */
-    private val custom = CustomCatalog(customStore(), ::log).also { it.load() }
-
     /** What the server listed at the last enumeration; null while disconnected. */
     private var listed: Catalog? = null
 
-    /** Header rules, shared by every session this tab opens so they survive a reconnect. */
+    /** Header rules, shared by every session this tab opens so they survive a reconnect. Not shared with other tabs. */
     private val overrides = HeaderOverrides()
     private val headersPanel = HeadersPanel(overrides, { session }, { statusLabel.text = it })
 
@@ -146,6 +164,13 @@ class McpClientTab(private val api: MontoyaApi) {
     private val exchangeResponseEditor = api.userInterface().createHttpResponseEditor(EditorOptions.READ_ONLY)
 
     val component: JPanel = build()
+
+    /** Re-renders the lists when any tab adds, edits or deletes a custom entry. */
+    private val customListener: () -> Unit = { showCatalog(listed) }
+
+    init {
+        custom.addListener(customListener)
+    }
 
     // ---------------------------------------------------------------- layout
 
@@ -318,7 +343,7 @@ class McpClientTab(private val api: MontoyaApi) {
         logPanel.add(logButtons, BorderLayout.SOUTH)
 
         outerTabs.addTab("Client", clientPanel)
-        outerTabs.addTab("Session headers", headersPanel.component)
+        outerTabs.addTab("Headers", headersPanel.component)
         outerTabs.addTab("Log", logPanel)
         outerTabs.addChangeListener {
             if (outerTabs.selectedComponent === headersPanel.component) headersPanel.refresh()
@@ -410,6 +435,7 @@ class McpClientTab(private val api: MontoyaApi) {
             SwingUtilities.invokeLater {
                 setConnected(false)
                 statusLabel.text = "Not connected"
+                onTitleChanged(this)
                 showCatalog(null)
                 clearRequestPanes()
                 headersPanel.refresh()
@@ -424,6 +450,8 @@ class McpClientTab(private val api: MontoyaApi) {
     private fun openSession(config: ConnectionConfig) {
         newConnectionButton.isEnabled = false
         statusLabel.text = "Connecting..."
+        attemptedUrl = config.url
+        onTitleChanged(this)
 
         worker.submit {
             val candidate = McpSession(api, config, this::log, overrides)
@@ -444,6 +472,7 @@ class McpClientTab(private val api: MontoyaApi) {
                     }
                     showServerInfo(candidate)
                     headersPanel.refresh()
+                    onTitleChanged(this)
                 }
             } catch (e: Exception) {
                 candidate.disconnect()
@@ -754,8 +783,7 @@ class McpClientTab(private val api: MontoyaApi) {
             warn("Nothing sent yet on this session")
             return
         }
-        val label = session?.serverInfo?.name ?: "MCP"
-        api.repeater().sendToRepeater(request, "MCP: $label")
+        api.repeater().sendToRepeater(request, "${title()}: last request")
         statusLabel.text = "Sent last request to Repeater"
     }
 
@@ -811,7 +839,7 @@ class McpClientTab(private val api: MontoyaApi) {
 
     private fun toRepeater(spec: () -> CallSpec?) {
         val (call, prepared) = prepare(spec) ?: return
-        api.repeater().sendToRepeater(prepared.request, "MCP: ${shortLabel(call)}")
+        api.repeater().sendToRepeater(prepared.request, "${title()}: ${shortLabel(call)}")
         statusLabel.text = "Sent ${describeCall(call)} to Repeater"
     }
 
@@ -1041,17 +1069,6 @@ class McpClientTab(private val api: MontoyaApi) {
 
     // -------------------------------------------------------- custom entries
 
-    /**
-     * Burp's preferences, which outlive the project, so custom entries are
-     * there for every server and after a restart. Null where they cannot be
-     * reached, and the entries then last until the extension unloads.
-     */
-    private fun customStore(): Preferences? = try {
-        api.persistence()?.preferences()
-    } catch (e: Exception) {
-        null
-    }
-
     private fun currentKind(): CustomKind = when (catalogTabs.selectedIndex) {
         TAB_RESOURCES -> CustomKind.RESOURCE
         TAB_PROMPTS -> CustomKind.PROMPT
@@ -1085,7 +1102,7 @@ class McpClientTab(private val api: MontoyaApi) {
         val raw = dialog.result ?: return
         if (!custom.add(kind, raw)) return
         custom.save()
-        showCatalog(listed)
+        custom.notifyChanged()
         val index = custom.size(kind) - 1
         selectCustom(kind, index)
         statusLabel.text = "Saved custom ${kind.noun} ${custom.label(kind, index)}"
@@ -1098,7 +1115,7 @@ class McpClientTab(private val api: MontoyaApi) {
         val raw = dialog.result ?: return
         if (!custom.set(kind, index, raw)) return
         custom.save()
-        showCatalog(listed)
+        custom.notifyChanged()
         selectCustom(kind, index)
         statusLabel.text = "Updated custom ${kind.noun} ${custom.label(kind, index)}"
     }
@@ -1115,7 +1132,7 @@ class McpClientTab(private val api: MontoyaApi) {
         if (answer != JOptionPane.OK_OPTION) return
         custom.remove(kind, index)
         custom.save()
-        showCatalog(listed)
+        custom.notifyChanged()
         clearRequestPanes()
         statusLabel.text = "Deleted custom ${kind.noun} $label"
     }
@@ -1373,7 +1390,7 @@ class McpClientTab(private val api: MontoyaApi) {
             trimLog()
             logArea.caretPosition = logArea.document.length
         }
-        api.logging().logToOutput(line)
+        api.logging().logToOutput("[${title()}] $line")
     }
 
     /**
@@ -1393,7 +1410,65 @@ class McpClientTab(private val api: MontoyaApi) {
         }
     }
 
+    // ---------------------------------------------------- connection strip
+
+    /** The strip's name for this tab: its number, then the server it talks to. */
+    fun title(): String {
+        val name = session?.serverInfo?.name?.takeIf { it.isNotBlank() && it != "unknown" }
+            ?: attemptedUrl?.let { hostOf(it) }
+            ?: "New"
+        return "$number · $name"
+    }
+
+    val isConnected: Boolean
+        get() = session != null
+
+    /**
+     * The configuration a new tab opened from this one should start from: the
+     * live session's when there is one, since that is what actually connected.
+     */
+    fun currentConfig(): ConnectionConfig = session?.config ?: pendingConfig
+
+    fun openNewConnectionDialog() {
+        if (session == null) onNewConnectionPressed()
+    }
+
+    /** What identifies this tab's live session, for [ConnectionRouter]; null while disconnected. */
+    fun routingTarget(): ConnectionRouter.Target? {
+        val active = session ?: return null
+        return ConnectionRouter.Target(
+            sessionId = active.currentSessionId(),
+            endpoints = listOfNotNull(active.messageEndpoint(), active.config.url),
+        )
+    }
+
+    private fun hostOf(url: String): String? = try {
+        val uri = URI(url)
+        uri.host?.let { host -> if (uri.port != -1) "$host:${uri.port}" else host }
+    } catch (e: Exception) {
+        null
+    }
+
+    /**
+     * Closes this tab's connection without holding up the event thread: the
+     * worker is interrupted, so an in-flight call does not delay the close,
+     * and the teardown runs on a thread of its own.
+     */
+    fun close() {
+        custom.removeListener(customListener)
+        val closing = session
+        session = null
+        worker.shutdownNow()
+        if (closing != null) {
+            val thread = Thread({ closing.disconnect() }, "mcploit-close-$number")
+            thread.isDaemon = true
+            thread.start()
+        }
+    }
+
+    /** Extension unload: disconnect now, on the calling thread. */
     fun shutdown() {
+        custom.removeListener(customListener)
         session?.disconnect()
         session = null
         worker.shutdownNow()

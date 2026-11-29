@@ -9,7 +9,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 
 const val CLIENT_NAME = "MCPloit"
-const val CLIENT_VERSION = "0.3.0"
+const val CLIENT_VERSION = "0.4.0"
 const val PREFERRED_PROTOCOL = "2025-06-18"
 
 /** Pages of one list method to walk before giving up on a server's paging. */
@@ -120,6 +120,10 @@ class McpSession(
     fun nextHeaders(): Map<String, String> = transport?.nextHeaders() ?: emptyMap()
 
     fun capturedHeaders(): Map<String, String> = transport?.capturedHeaders() ?: emptyMap()
+
+    fun currentSessionId(): String? = transport?.currentSessionId()
+
+    fun messageEndpoint(): String? = transport?.messageEndpoint()
 
     /** Performs transport setup plus the MCP initialize handshake. */
     fun connect(): ServerInfo {
