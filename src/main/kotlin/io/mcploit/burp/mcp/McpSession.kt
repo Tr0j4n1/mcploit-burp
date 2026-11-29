@@ -17,29 +17,15 @@ private const val MAX_PAGES = 50
 
 enum class TransportKind { AUTO, STREAMABLE_HTTP, SSE }
 
-/** Where a tool in the catalog came from. */
-enum class ToolOrigin {
-    /** Returned by tools/list. */
-    LISTED,
-
-    /** Not returned by tools/list, but named in the server's own text. */
-    MENTIONED,
-
-    /** Not returned by tools/list; added by the operator or loaded from Burp. */
-    MANUAL,
-}
-
 data class McpTool(
     val name: String,
     val description: String,
     val inputSchema: JsonObject?,
     val raw: JsonObject,
-    val origin: ToolOrigin = ToolOrigin.LISTED,
-    /** For an unlisted tool, why it is in the list at all. */
-    val note: String = "",
+    /** Defined by the operator rather than returned by tools/list. */
+    val custom: Boolean = false,
 ) {
-    override fun toString(): String =
-        if (origin == ToolOrigin.LISTED) name else "$name  (not in tools/list)"
+    override fun toString(): String = if (custom) "$name  (custom)" else name
 }
 
 data class McpResource(
@@ -49,9 +35,14 @@ data class McpResource(
     val mimeType: String,
     val isTemplate: Boolean,
     val raw: JsonObject,
+    /** Defined by the operator rather than returned by the server. */
+    val custom: Boolean = false,
 ) {
-    override fun toString(): String =
-        if (isTemplate) "$uri  (template)" else uri
+    override fun toString(): String = buildString {
+        append(uri)
+        if (isTemplate) append("  (template)")
+        if (custom) append("  (custom)")
+    }
 }
 
 data class McpPrompt(
@@ -59,8 +50,10 @@ data class McpPrompt(
     val description: String,
     val arguments: JsonArray?,
     val raw: JsonObject,
+    /** Defined by the operator rather than returned by prompts/list. */
+    val custom: Boolean = false,
 ) {
-    override fun toString(): String = name
+    override fun toString(): String = if (custom) "$name  (custom)" else name
 }
 
 data class Catalog(

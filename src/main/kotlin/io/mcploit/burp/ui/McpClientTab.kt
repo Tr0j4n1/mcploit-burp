@@ -6,6 +6,7 @@ import burp.api.montoya.http.message.HttpRequestResponse
 import burp.api.montoya.http.message.requests.HttpRequest
 import burp.api.montoya.http.message.responses.HttpResponse
 import burp.api.montoya.intruder.HttpRequestTemplate
+import burp.api.montoya.persistence.Preferences
 import burp.api.montoya.ui.editor.EditorOptions
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
@@ -18,8 +19,8 @@ import io.mcploit.burp.mcp.McpResource
 import io.mcploit.burp.mcp.McpSession
 import io.mcploit.burp.mcp.McpTool
 import io.mcploit.burp.mcp.PreparedRequest
-import io.mcploit.burp.mcp.ToolOrigin
-import io.mcploit.burp.mcp.UnlistedTools
+import io.mcploit.burp.mcp.CustomCatalog
+import io.mcploit.burp.mcp.CustomKind
 import io.mcploit.burp.mcp.describe
 import java.awt.BorderLayout
 import java.awt.Color
@@ -104,11 +105,9 @@ class McpClientTab(private val api: MontoyaApi) {
     private val resourcesList = JList(resourcesModel)
     private val promptsList = JList(promptsModel)
     private val catalogTabs = JTabbedPane()
-    private val addToolButton = JButton("Add tool by name...")
-
-    /** Tools added by hand, kept across refreshes and reconnects to one server. */
-    private val manualTools = mutableListOf<McpTool>()
-    private var listedToolCount = 0
+    private val customNewButton = JButton("New custom tool...")
+    private val customEditButton = JButton("Edit")
+    private val customDeleteButton = JButton("Delete")
 
     // Request and response
     private val detailArea = JTextArea()
@@ -124,6 +123,12 @@ class McpClientTab(private val api: MontoyaApi) {
 
     private val logArea = JTextArea()
     private val outerTabs = JTabbedPane()
+
+    /** Entries the operator defined, saved in Burp's preferences. */
+    private val custom = CustomCatalog(customStore(), ::log).also { it.load() }
+
+    /** What the server listed at the last enumeration; null while disconnected. */
+    private var listed: Catalog? = null
 
     // Burp's own message editors rather than text areas, for their right-click
     // menu: it is Burp's full one, with Send to Repeater, Intruder, Comparer and
@@ -163,18 +168,21 @@ class McpClientTab(private val api: MontoyaApi) {
             if (!it.valueIsAdjusting) {
                 onToolSelected()
                 refreshPreviewIfShown()
+                updateCustomButtons()
             }
         }
         resourcesList.addListSelectionListener {
             if (!it.valueIsAdjusting) {
                 onResourceSelected()
                 refreshPreviewIfShown()
+                updateCustomButtons()
             }
         }
         promptsList.addListSelectionListener {
             if (!it.valueIsAdjusting) {
                 onPromptSelected()
                 refreshPreviewIfShown()
+                updateCustomButtons()
             }
         }
 
@@ -184,6 +192,7 @@ class McpClientTab(private val api: MontoyaApi) {
         catalogTabs.addChangeListener {
             clearRequestPanes()
             refreshPreviewIfShown()
+            updateCustomButtons()
         }
 
         newConnectionButton.addActionListener { onNewConnectionPressed() }
@@ -193,8 +202,9 @@ class McpClientTab(private val api: MontoyaApi) {
         pingButton.addActionListener { onPingPressed() }
         refreshButton.addActionListener { onRefreshPressed() }
         serverInfoButton.addActionListener { onServerInfoPressed() }
-        addToolButton.addActionListener { onAddToolPressed() }
-        addToolButton.toolTipText = "Call a tool that tools/list does not return"
+        customNewButton.addActionListener { onNewCustom(currentKind(), null) }
+        customEditButton.addActionListener { onEditCustom() }
+        customDeleteButton.addActionListener { onDeleteCustom() }
         sendButton.addActionListener { onSendPressed() }
         attachSendToMenu(sendToButton, ::catalogSpec)
         attachSendToMenu(rawSendToButton, ::rawSpec)
@@ -274,7 +284,9 @@ class McpClientTab(private val api: MontoyaApi) {
         catalogPane.preferredSize = Dimension(420, 300)
         catalogPane.add(catalogTabs, BorderLayout.CENTER)
         val catalogActions = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
-        catalogActions.add(addToolButton)
+        catalogActions.add(customNewButton)
+        catalogActions.add(customEditButton)
+        catalogActions.add(customDeleteButton)
         catalogPane.add(catalogActions, BorderLayout.SOUTH)
 
         val leftSplit = JSplitPane(JSplitPane.VERTICAL_SPLIT, catalogPane, detailPane)
@@ -308,6 +320,8 @@ class McpClientTab(private val api: MontoyaApi) {
         outerTabs.addTab("Client", clientPanel)
         outerTabs.addTab("Log", logPanel)
         outerTabs.addTab("About", aboutPanel(mono))
+
+        showCatalog(null)
 
         val root = JPanel(BorderLayout())
         root.add(outerTabs, BorderLayout.CENTER)
@@ -363,7 +377,6 @@ class McpClientTab(private val api: MontoyaApi) {
         val dialog = ConnectionDialog(component, "New Connection", pendingConfig)
         dialog.isVisible = true
         val chosen = dialog.result ?: return
-        if (chosen.url != pendingConfig.url) manualTools.clear()
         pendingConfig = chosen
         openSession(chosen)
     }
@@ -372,7 +385,6 @@ class McpClientTab(private val api: MontoyaApi) {
         val dialog = ConnectionDialog(component, "Edit Connection", pendingConfig)
         dialog.isVisible = true
         val chosen = dialog.result ?: return
-        if (chosen.url != pendingConfig.url) manualTools.clear()
         pendingConfig = chosen
         // Editing implies you want the change to take effect, so reconnect.
         closeSession { openSession(chosen) }
@@ -394,9 +406,7 @@ class McpClientTab(private val api: MontoyaApi) {
             SwingUtilities.invokeLater {
                 setConnected(false)
                 statusLabel.text = "Not connected"
-                toolsModel.clear()
-                resourcesModel.clear()
-                promptsModel.clear()
+                showCatalog(null)
                 clearRequestPanes()
                 showExchange(null)
                 previewEditor.request = HttpRequest.httpRequest()
@@ -417,7 +427,7 @@ class McpClientTab(private val api: MontoyaApi) {
                 val catalog = candidate.enumerate()
                 SwingUtilities.invokeLater {
                     session = candidate
-                    populate(catalog, info.instructions)
+                    showCatalog(catalog)
                     setConnected(true)
                     urlLabel.text = config.url
                     serverLabel.text =
@@ -448,7 +458,7 @@ class McpClientTab(private val api: MontoyaApi) {
             try {
                 val catalog = active.enumerate()
                 SwingUtilities.invokeLater {
-                    populate(catalog, active.serverInfo?.instructions.orEmpty())
+                    showCatalog(catalog)
                     statusLabel.text = catalogSummary(catalog)
                 }
             } catch (e: Exception) {
@@ -486,7 +496,6 @@ class McpClientTab(private val api: MontoyaApi) {
         pingButton.isVisible = connected
         refreshButton.isVisible = connected
         serverInfoButton.isVisible = connected
-        addToolButton.isEnabled = connected
 
         sendButton.isEnabled = connected
         rawSendButton.isEnabled = connected
@@ -506,55 +515,39 @@ class McpClientTab(private val api: MontoyaApi) {
         }
     }
 
-    private fun populate(catalog: Catalog, instructions: String) {
+    /**
+     * Fills the three lists: what the server listed, when connected, then the
+     * custom entries, which show whether or not a session is open.
+     */
+    private fun showCatalog(catalog: Catalog?) {
+        listed = catalog
         toolsModel.clear()
         resourcesModel.clear()
         promptsModel.clear()
-        catalog.tools.forEach { toolsModel.addElement(it) }
-        listedToolCount = catalog.tools.size
-
-        // Names the server mentions but does not list, then any added by hand
-        // that are still missing. Both go after the listed tools, marked.
-        val mentioned = UnlistedTools.find(instructions, catalog)
-        for (mention in mentioned) {
-            toolsModel.addElement(
-                McpTool(
-                    name = mention.name,
-                    description = "",
-                    inputSchema = null,
-                    raw = JsonObject(),
-                    origin = ToolOrigin.MENTIONED,
-                    note = "Named in the ${mention.source}:\n  \"${mention.context}\"",
-                )
-            )
-        }
-        if (mentioned.isNotEmpty()) {
-            log("[enumerate] named in server text but not returned by tools/list: " +
-                mentioned.joinToString(", ") { it.name })
-        }
-        val present = (0 until toolsModel.size()).map { toolsModel.getElementAt(it).name }.toSet()
-        manualTools.filter { it.name !in present }.forEach { toolsModel.addElement(it) }
-
-        catalog.resources.forEach { resourcesModel.addElement(it) }
-        catalog.prompts.forEach { promptsModel.addElement(it) }
-        updateToolsTitle()
-        catalogTabs.setTitleAt(TAB_RESOURCES, "Resources (${catalog.resources.size})")
-        catalogTabs.setTitleAt(TAB_PROMPTS, "Prompts (${catalog.prompts.size})")
+        catalog?.tools?.forEach { toolsModel.addElement(it) }
+        catalog?.resources?.forEach { resourcesModel.addElement(it) }
+        catalog?.prompts?.forEach { promptsModel.addElement(it) }
+        custom.tools.forEach { toolsModel.addElement(it) }
+        custom.resources.forEach { resourcesModel.addElement(it) }
+        custom.prompts.forEach { promptsModel.addElement(it) }
+        catalogTabs.setTitleAt(TAB_TOOLS, catalogTitle("Tools", catalog?.tools?.size, custom.tools.size))
+        catalogTabs.setTitleAt(TAB_RESOURCES, catalogTitle("Resources", catalog?.resources?.size, custom.resources.size))
+        catalogTabs.setTitleAt(TAB_PROMPTS, catalogTitle("Prompts", catalog?.prompts?.size, custom.prompts.size))
+        updateCustomButtons()
     }
 
-    private fun updateToolsTitle() {
-        val unlisted = toolsModel.size() - listedToolCount
-        catalogTabs.setTitleAt(
-            TAB_TOOLS,
-            if (unlisted > 0) "Tools ($listedToolCount + $unlisted unlisted)" else "Tools ($listedToolCount)",
-        )
+    private fun catalogTitle(label: String, listedCount: Int?, customCount: Int): String = when {
+        listedCount == null && customCount == 0 -> label
+        listedCount == null -> "$label ($customCount custom)"
+        customCount == 0 -> "$label ($listedCount)"
+        else -> "$label ($listedCount + $customCount custom)"
     }
 
     private fun catalogSummary(catalog: Catalog): String {
-        val unlisted = toolsModel.size() - listedToolCount
-        val extra = if (unlisted > 0) " (+$unlisted not in tools/list)" else ""
-        return "${catalog.tools.size} tools$extra, ${catalog.resources.size} resources, " +
-            "${catalog.prompts.size} prompts"
+        val customCount = custom.tools.size + custom.resources.size + custom.prompts.size
+        val extra = if (customCount > 0) ", plus $customCount custom" else ""
+        return "${catalog.tools.size} tools, ${catalog.resources.size} resources, " +
+            "${catalog.prompts.size} prompts$extra"
     }
 
     // -------------------------------------------------------------- selection
@@ -568,18 +561,18 @@ class McpClientTab(private val api: MontoyaApi) {
     private fun onToolSelected() {
         val tool = toolsList.selectedValue ?: return
 
-        if (tool.origin != ToolOrigin.LISTED) {
+        if (tool.custom) {
             detailArea.text = buildString {
                 append("tools/call  ->  ").append(tool.name).append("\n\n")
-                append("Not returned by tools/list.\n")
-                append(tool.note).append("\n\n")
-                append("A server that hides a tool from the list without checking who\n")
-                append("calls it still runs the tool when it is called by name.\n\n")
-                append("No input schema is known, so the arguments start empty.")
+                append("Custom tool: sent as tools/call under this name, whether or\n")
+                append("not the server lists it.\n\n")
+                if (tool.description.isNotEmpty()) append(tool.description).append("\n\n")
+                append("Definition:\n")
+                append(Json.show(tool.raw))
             }
             detailArea.caretPosition = 0
             argumentLabel.text = "Arguments (JSON object)"
-            argumentArea.text = "{}"
+            argumentArea.text = Json.show(CustomCatalog.arguments(tool.raw))
             return
         }
 
@@ -600,6 +593,7 @@ class McpClientTab(private val api: MontoyaApi) {
         val resource = resourcesList.selectedValue ?: return
         detailArea.text = buildString {
             append("resources/read  ->  ").append(resource.uri).append("\n\n")
+            if (resource.custom) append("Custom resource, defined here rather than listed by the server.\n\n")
             if (resource.name.isNotEmpty()) append("Name: ").append(resource.name).append("\n")
             if (resource.mimeType.isNotEmpty()) append("MIME: ").append(resource.mimeType).append("\n")
             if (resource.isTemplate) {
@@ -618,13 +612,21 @@ class McpClientTab(private val api: MontoyaApi) {
         val prompt = promptsList.selectedValue ?: return
         detailArea.text = buildString {
             append("prompts/get  ->  ").append(prompt.name).append("\n\n")
+            if (prompt.custom) {
+                append("Custom prompt: fetched with prompts/get under this name,\n")
+                append("whether or not the server lists it.\n\n")
+            }
             if (prompt.description.isNotEmpty()) append(prompt.description).append("\n\n")
             append("Raw declaration:\n")
             append(Json.show(prompt.raw))
         }
         detailArea.caretPosition = 0
         argumentLabel.text = "Arguments (JSON object)"
-        argumentArea.text = SchemaSkeleton.forPromptArguments(prompt.arguments)
+        argumentArea.text = if (prompt.custom) {
+            Json.show(CustomCatalog.arguments(prompt.raw))
+        } else {
+            SchemaSkeleton.forPromptArguments(prompt.arguments)
+        }
     }
 
     // ----------------------------------------------------------------- send
@@ -853,10 +855,8 @@ class McpClientTab(private val api: MontoyaApi) {
         val uri = Json.str(params, "uri")
 
         val inCatalog = when (method) {
-            "tools/call" -> (
-                selectInCatalog(TAB_TOOLS, toolsList, toolsModel) { it.name == name } ||
-                    (name.isNotEmpty() && addUnlistedTool(name, "Loaded from $source."))
-                ).also { if (it) argumentArea.text = Json.show(arguments) }
+            "tools/call" -> selectInCatalog(TAB_TOOLS, toolsList, toolsModel) { it.name == name }
+                .also { if (it) argumentArea.text = Json.show(arguments) }
             "prompts/get" -> selectInCatalog(TAB_PROMPTS, promptsList, promptsModel) { it.name == name }
                 .also { if (it) argumentArea.text = Json.show(arguments) }
             "resources/read" -> if (uri.isEmpty()) {
@@ -1001,7 +1001,7 @@ class McpClientTab(private val api: MontoyaApi) {
             exchange?.takeIf { it.hasResponse() }?.response() ?: HttpResponse.httpResponse()
     }
 
-    // ------------------------------------------------- server info, unlisted
+    // ----------------------------------------------------------- server info
 
     private fun onServerInfoPressed() {
         val active = session ?: return
@@ -1030,41 +1030,133 @@ class McpClientTab(private val api: MontoyaApi) {
         showExchange(info.exchange)
     }
 
+    // -------------------------------------------------------- custom entries
+
     /**
-     * Puts a tool the server did not list into the Tools tab and selects it,
-     * so Send, Send to and the HTTP tab work on it like on any other tool.
-     * Nothing is called: that stays the operator's decision.
+     * Burp's preferences, which outlive the project, so custom entries are
+     * there for every server and after a restart. Null where they cannot be
+     * reached, and the entries then last until the extension unloads.
      */
-    private fun addUnlistedTool(name: String, note: String): Boolean {
-        val present = (0 until toolsModel.size()).any { toolsModel.getElementAt(it).name == name }
-        if (!present) {
-            val tool = McpTool(name, "", null, JsonObject(), ToolOrigin.MANUAL, note)
-            manualTools.add(tool)
-            toolsModel.addElement(tool)
-            updateToolsTitle()
-        }
-        return selectInCatalog(TAB_TOOLS, toolsList, toolsModel) { it.name == name }
+    private fun customStore(): Preferences? = try {
+        api.persistence()?.preferences()
+    } catch (e: Exception) {
+        null
     }
 
-    private fun onAddToolPressed() {
-        val typed: String = JOptionPane.showInputDialog(
+    private fun currentKind(): CustomKind = when (catalogTabs.selectedIndex) {
+        TAB_RESOURCES -> CustomKind.RESOURCE
+        TAB_PROMPTS -> CustomKind.PROMPT
+        else -> CustomKind.TOOL
+    }
+
+    /** The selected entry on the current tab and its index in [custom], when it is a custom one. */
+    private fun selectedCustom(): Pair<CustomKind, Int>? {
+        val kind = currentKind()
+        val index = when (kind) {
+            CustomKind.TOOL -> toolsList.selectedValue?.takeIf { it.custom }
+                ?.let { selected -> custom.tools.indexOfFirst { it === selected } }
+            CustomKind.RESOURCE -> resourcesList.selectedValue?.takeIf { it.custom }
+                ?.let { selected -> custom.resources.indexOfFirst { it === selected } }
+            CustomKind.PROMPT -> promptsList.selectedValue?.takeIf { it.custom }
+                ?.let { selected -> custom.prompts.indexOfFirst { it === selected } }
+        } ?: return null
+        return if (index >= 0) Pair(kind, index) else null
+    }
+
+    private fun updateCustomButtons() {
+        customNewButton.text = "New custom ${currentKind().noun}..."
+        val selected = selectedCustom() != null
+        customEditButton.isEnabled = selected
+        customDeleteButton.isEnabled = selected
+    }
+
+    private fun onNewCustom(kind: CustomKind, prefill: JsonObject?) {
+        val dialog = CustomEntryDialog(component, kind, prefill, editing = false)
+        dialog.isVisible = true
+        val raw = dialog.result ?: return
+        if (!custom.add(kind, raw)) return
+        custom.save()
+        showCatalog(listed)
+        val index = custom.size(kind) - 1
+        selectCustom(kind, index)
+        statusLabel.text = "Saved custom ${kind.noun} ${custom.label(kind, index)}"
+    }
+
+    private fun onEditCustom() {
+        val (kind, index) = selectedCustom() ?: return
+        val dialog = CustomEntryDialog(component, kind, custom.raw(kind, index), editing = true)
+        dialog.isVisible = true
+        val raw = dialog.result ?: return
+        if (!custom.set(kind, index, raw)) return
+        custom.save()
+        showCatalog(listed)
+        selectCustom(kind, index)
+        statusLabel.text = "Updated custom ${kind.noun} ${custom.label(kind, index)}"
+    }
+
+    private fun onDeleteCustom() {
+        val (kind, index) = selectedCustom() ?: return
+        val label = custom.label(kind, index)
+        val answer = JOptionPane.showConfirmDialog(
             component,
-            "Tool name to call, whether or not tools/list returns it:",
-            "Add tool by name",
-            JOptionPane.PLAIN_MESSAGE,
-        ) ?: return
-        val name = typed.trim()
-        if (name.isEmpty()) return
-        addUnlistedTool(name, "Added by hand.")
-        statusLabel.text = "Added $name. Fill in its arguments, then Send"
+            "Delete the custom ${kind.noun} \"$label\"?",
+            "Delete custom ${kind.noun}",
+            JOptionPane.OK_CANCEL_OPTION,
+        )
+        if (answer != JOptionPane.OK_OPTION) return
+        custom.remove(kind, index)
+        custom.save()
+        showCatalog(listed)
+        clearRequestPanes()
+        statusLabel.text = "Deleted custom ${kind.noun} $label"
     }
 
-    private fun removeManualTool(tool: McpTool) {
-        manualTools.removeAll { it.name == tool.name }
-        toolsModel.removeElement(tool)
-        updateToolsTitle()
-        clearRequestPanes()
+    /** Opens New custom filled in from whatever the editor holds now. */
+    private fun onSaveAsCustom() {
+        val kind = currentKind()
+        val prefill = JsonObject()
+        if (kind == CustomKind.RESOURCE) {
+            prefill.addProperty("uri", argumentArea.text.trim('\n', '\r'))
+        } else {
+            val name = if (kind == CustomKind.TOOL) toolsList.selectedValue?.name else promptsList.selectedValue?.name
+            prefill.addProperty("name", name.orEmpty())
+            val arguments = try {
+                Json.parseObject(argumentArea.text.trim().ifEmpty { "{}" })
+            } catch (e: Exception) {
+                JsonObject()
+            }
+            prefill.add("arguments", arguments)
+        }
+        onNewCustom(kind, prefill)
     }
+
+    private fun selectCustom(kind: CustomKind, index: Int) {
+        when (kind) {
+            CustomKind.TOOL -> {
+                val entry = custom.tools[index]
+                selectInCatalog(TAB_TOOLS, toolsList, toolsModel) { it === entry }
+            }
+            CustomKind.RESOURCE -> {
+                val entry = custom.resources[index]
+                selectInCatalog(TAB_RESOURCES, resourcesList, resourcesModel) { it === entry }
+            }
+            CustomKind.PROMPT -> {
+                val entry = custom.prompts[index]
+                selectInCatalog(TAB_PROMPTS, promptsList, promptsModel) { it === entry }
+            }
+        }
+        updateCustomButtons()
+    }
+
+    /** New, Edit and Delete for one catalog list's right-click menu. */
+    private fun <T> customMenuItems(kind: CustomKind, isCustom: (T) -> Boolean): (JPopupMenu, T?) -> Unit =
+        { menu, item ->
+            val selected = item != null && isCustom(item)
+            menu.addSeparator()
+            menu.add(menuItem("New custom ${kind.noun}...") { onNewCustom(kind, null) })
+            menu.add(menuItem("Edit custom ${kind.noun}...", selected) { onEditCustom() })
+            menu.add(menuItem("Delete custom ${kind.noun}", selected) { onDeleteCustom() })
+        }
 
     // ------------------------------------------------------- right-click menus
 
@@ -1075,17 +1167,18 @@ class McpClientTab(private val api: MontoyaApi) {
      * and the selection at that moment.
      */
     private fun attachContextMenus() {
-        attachCatalogMenu(toolsList, "Copy tool name", { it.name }, { it.raw }, ::onToolSelected) { menu, tool ->
-            menu.addSeparator()
-            menu.add(menuItem("Add tool by name...", session != null) { onAddToolPressed() })
-            menu.add(
-                menuItem("Remove from list", tool?.origin == ToolOrigin.MANUAL) {
-                    tool?.let { removeManualTool(it) }
-                }
-            )
-        }
-        attachCatalogMenu(resourcesList, "Copy URI", { it.uri }, { it.raw }, null)
-        attachCatalogMenu(promptsList, "Copy prompt name", { it.name }, { it.raw }, ::onPromptSelected)
+        attachCatalogMenu(
+            toolsList, "Copy tool name", { it.name }, { it.raw }, ::onToolSelected,
+            customMenuItems<McpTool>(CustomKind.TOOL) { it.custom },
+        )
+        attachCatalogMenu(
+            resourcesList, "Copy URI", { it.uri }, { it.raw }, null,
+            customMenuItems<McpResource>(CustomKind.RESOURCE) { it.custom },
+        )
+        attachCatalogMenu(
+            promptsList, "Copy prompt name", { it.name }, { it.raw }, ::onPromptSelected,
+            customMenuItems<McpPrompt>(CustomKind.PROMPT) { it.custom },
+        )
 
         onRightClick(argumentArea) {
             val menu = textMenu(argumentArea)
@@ -1098,6 +1191,7 @@ class McpClientTab(private val api: MontoyaApi) {
             menu.addSeparator()
             addSendItems(menu, ::catalogSpec, "Send to ")
             menu.add(menuItem("Show as HTTP request") { showPreview(PREVIEW_CATALOG) })
+            menu.add(menuItem("Save as custom ${currentKind().noun}...") { onSaveAsCustom() })
 
             val raw = JMenu("As raw method")
             raw.isEnabled = rawMethodField.text.isNotBlank()

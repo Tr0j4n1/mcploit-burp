@@ -127,18 +127,27 @@ connection bar, or right-click the Selected item pane, to bring it back at any
 time: instructions decoded first, the full envelope below, and the HTTP
 exchange in the `HTTP exchange` tab.
 
-**Tools the list does not show.** A server can leave a tool out of
-`tools/list` without refusing to run it. After every enumeration the extension
-scans the server's instructions and the tool, prompt and resource descriptions
-for tool-like names that `tools/list` did not return: snake_case, camelCase, or
-anything in backticks, leaving out argument names. Each one is added to the
-Tools tab marked `(not in tools/list)`, with the sentence that named it, and
-the tab title counts them. `Add tool by name...`, under the lists or on the
-Tools list's right-click menu, adds any other name. A `tools/call` sent to
-MCPloit from Repeater for a tool the list lacks is added the same way.
+**Custom tools, resources and prompts.** A server does not have to list
+everything it will serve: a tool left out of `tools/list` may still run when
+called by name, and a resource may be readable at a URI no listing mentions.
+Each catalog tab has `New custom...`, `Edit` and `Delete` under the list, and
+the same items on its right-click menu:
 
-None of these is called until you press Send. Their input schema is unknown,
-so the arguments start as `{}` for you to fill in.
+- A custom tool has a name, an optional description and the arguments the
+  editor starts with. It is sent as `tools/call` under that name.
+- A custom resource has a URI, which may contain `{placeholders}`, and an
+  optional name, description and MIME type. It is read with `resources/read`.
+- A custom prompt has a name and starting arguments. It is fetched with
+  `prompts/get`.
+
+Custom entries are listed after the server's own, marked `(custom)`, and the
+tab titles count them. Send, Send to and the `HTTP` tab treat them like any
+other entry. `Save as custom...` on the argument editor's right-click menu
+opens the form filled in from the call you are editing.
+
+They are saved in Burp's preferences rather than the project, so they survive
+reconnects and restarts and are offered for every server, including before you
+connect.
 
 **Send.** Selecting a tool fills the argument box with a skeleton built from its
 `inputSchema`: required properties first, enums pre-set to their first permitted
@@ -246,7 +255,8 @@ mcp/StreamableHttpTransport.kt
 mcp/SseTransport.kt          background stream reader, id correlation
 mcp/McpSession.kt            handshake, catalog enumeration, typed calls
 mcp/MarkedJson.kt            body serialisation that records Intruder positions
-mcp/UnlistedTools.kt         tool names in server text that tools/list leaves out
+mcp/CustomCatalog.kt         custom tools, resources and prompts, saved in preferences
+ui/CustomEntryDialog.kt      the form that creates and edits them
 intruder/JsonStringEscapeProcessor.kt
                              Intruder payload processor for JSON strings
 ui/SchemaSkeleton.kt         JSON Schema to argument skeleton
