@@ -111,12 +111,18 @@ Credentials are withheld if a redirect carries a request off the origin you
 typed, and the Log tab says so when it happens. The same applies to an SSE
 server whose `endpoint` event advertises another origin.
 
-**Multiple connections.** Each connection gets its own tab, numbered as
-Repeater numbers its tabs and named after the server once connected, for
-example `1 · shop` and `2 · 127.0.0.1:9000`. The `+` tab opens another,
-starting from the settings of the tab you were on, so a second session to the
-same server is one click away. `×` closes a tab and disconnects only that
-connection. There is always at least one tab.
+**Multiple connections.** Each connection gets its own tab, and the strip
+behaves like Repeater's. A fresh tab is just its number; once connected, the
+server's name follows, for example `1 · shop` and `2 · 127.0.0.1:9000`.
+
+- Double-click a tab, or right-click it and choose `Rename tab`, to name it
+  yourself. Enter keeps the name, Esc discards it, and an empty name goes back
+  to the automatic one.
+- `+` opens another tab, starting from the settings of the tab you were on, so
+  a second session to the same server is one click away.
+- The close button shows on the selected tab and the one under the mouse.
+  It, `Close tab` and `Close other tabs` disconnect only the connections they
+  close. There is always at least one tab.
 
 Every tab is a complete client: its own session, catalog, request and response
 panes, `Headers` rules and Log, and its own worker thread, so a slow call on

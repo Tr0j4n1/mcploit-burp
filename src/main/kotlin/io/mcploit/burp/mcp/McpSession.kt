@@ -9,7 +9,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 
 const val CLIENT_NAME = "MCPloit"
-const val CLIENT_VERSION = "0.4.0"
+const val CLIENT_VERSION = "0.4.1"
 const val PREFERRED_PROTOCOL = "2025-06-18"
 
 /** Pages of one list method to walk before giving up on a server's paging. */
