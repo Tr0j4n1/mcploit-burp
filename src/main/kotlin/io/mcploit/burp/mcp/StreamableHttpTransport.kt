@@ -36,6 +36,7 @@ class StreamableHttpTransport(
     private val extraHeaders: Map<String, String>,
     private val timeoutMillis: Long,
     private val log: (String) -> Unit,
+    private val overrides: HeaderOverrides = HeaderOverrides(),
 ) : McpTransport {
 
     override val name: String = "Streamable HTTP"
@@ -88,7 +89,14 @@ class StreamableHttpTransport(
     override fun lastExchange(): HttpRequestResponse? = lastPair
 
     override fun buildRequest(body: String): HttpRequest =
-        burpRequest("POST", currentUrl, body, messageHeaders())
+        burpRequest("POST", currentUrl, body, messageHeaders(overridableBody(body)))
+
+    /** Response headers from this origin, latest value per lowercased name. */
+    private val captured = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    override fun nextHeaders(): Map<String, String> = messageHeaders(true)
+
+    override fun capturedHeaders(): Map<String, String> = HashMap(captured)
 
     override fun close() {
         val id = sessionId ?: return
@@ -118,7 +126,7 @@ class StreamableHttpTransport(
     override fun send(message: JsonObject) {
         val body = Json.compact.toJson(message)
         log("--> $body")
-        val response = post(body, timeoutMillis)
+        val response = post(body, timeoutMillis, overridable(message))
             ?: throw McpTransportException("No response from $currentUrl")
 
         // Same treatment as call(). A server is free to hand back a session id
@@ -144,7 +152,7 @@ class StreamableHttpTransport(
         val body = Json.compact.toJson(message)
         log("--> $body")
 
-        val response = post(body, timeoutMillis)
+        val response = post(body, timeoutMillis, overridable(message))
             ?: throw McpTransportException("No response from $currentUrl")
 
         captureSessionId(response)
@@ -199,11 +207,11 @@ class StreamableHttpTransport(
         sessionId = null
     }
 
-    private fun post(body: String, timeoutMillis: Long): RawResponse? {
+    private fun post(body: String, timeoutMillis: Long, overridable: Boolean): RawResponse? {
         var hops = 0
 
         while (true) {
-            val response = exchange("POST", currentUrl, body, messageHeaders(), timeoutMillis)
+            val response = exchange("POST", currentUrl, body, messageHeaders(overridable), timeoutMillis)
                 ?: return null
 
             if (response.status !in REDIRECT_CODES) return response
@@ -220,13 +228,16 @@ class StreamableHttpTransport(
     }
 
     /** Headers for one message POST, scoped to wherever the URL now points. */
-    private fun messageHeaders(): Map<String, String> {
+    private fun messageHeaders(overridable: Boolean): Map<String, String> {
         val headers = LinkedHashMap<String, String>()
         headers["Content-Type"] = "application/json"
         headers["Accept"] = "application/json, text/event-stream"
         sessionId?.let { headers["Mcp-Session-Id"] = it }
         protocolVersion?.let { headers["MCP-Protocol-Version"] = it }
         extraHeaders.forEach { (key, value) -> headers[key] = value }
+        // Last, so a rule wins over everything above it, the server-assigned
+        // session id included.
+        if (overridable) overrides.apply(headers, sessionId, captured)
         return scopeToOrigin(currentUrl, headers)
     }
 
@@ -240,7 +251,7 @@ class StreamableHttpTransport(
      */
     private fun scopeToOrigin(target: String, headers: Map<String, String>): Map<String, String> {
         if (sameOrigin(url, target)) return headers
-        val kept = withoutCredentials(headers, extraHeaders.keys)
+        val kept = withoutCredentials(headers, extraHeaders.keys + overrides.names())
         val dropped = headers.keys - kept.keys
         if (dropped.isNotEmpty() && warned.add(target)) {
             log("[redirect] $target is off the origin of $url, withholding: ${dropped.joinToString(", ")}")
@@ -297,6 +308,10 @@ class StreamableHttpTransport(
             if (values.isNotEmpty()) flat[key.lowercase()] = values.first()
         }
         val response = RawResponse(jdk.statusCode(), flat, jdk.body())
+
+        // Only from the operator's own origin: a host a redirect led to must
+        // not get to choose what a {response:Name} rule sends back.
+        if (sameOrigin(url, target)) captured.putAll(flat)
 
         mirrorToSiteMap(burpRequest, response)
         return response

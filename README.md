@@ -120,6 +120,70 @@ not appear in `resources/list` at all, so a server can look like it exposes
 nothing while still serving them. Templates are marked in the Resources tab and
 you substitute the placeholders yourself before sending.
 
+**Server info.** The connect handshake's response (server name and version,
+negotiated protocol, capabilities, and any `instructions` the server gives the
+model) is shown in the response pane on connect. Press `Server info` in the
+connection bar, or right-click the Selected item pane, to bring it back at any
+time: instructions decoded first, the full envelope below, and the HTTP
+exchange in the `HTTP exchange` tab.
+
+**Session headers.** The `Session headers` tab changes headers mid-session,
+for every request from the next one on, without reconnecting. That includes
+the requests sent to Repeater, Intruder and Organizer and the `HTTP` preview.
+Each rule sets or removes one header, and a rule beats both the connection's
+header table and the headers the session manages itself, the server-assigned
+`Mcp-Session-Id` included. Names match case-insensitively. Later rules win.
+
+In a value, `{session}` is the `Mcp-Session-Id` the server assigned and
+`{response:Name}` is the latest value of response header `Name` seen from the
+server's own origin. `Mcp-Session-Id: {session}-x` therefore keeps following
+the server's id even when it rotates, and `X-Token: {response:X-Token}` echoes
+a token the server hands out. A rule whose placeholder has no value yet is
+skipped, leaving the header as it was.
+
+Below the rules, `Sent on the next request` and `Seen in responses` show the
+live values. Right-click a row to turn it into a rule.
+
+What rules do not touch, on purpose:
+
+- The handshake (`initialize` and `notifications/initialized`), so a rule that
+  breaks the session id cannot also stop the session from being created.
+- The teardown sent by Disconnect, which still ends the real session.
+- Automatic re-initialising: while a rule changes `Mcp-Session-Id`, a refusal
+  from the server is shown as the result rather than silently replaced by a
+  new session.
+- Other origins: like the operator's credentials, rule headers are withheld
+  from a host a redirect leads to.
+
+Rules last across reconnects until cleared, but not across Burp restarts. On
+the `HTTP + SSE` transport the session lives in the endpoint URL, so
+`{session}` has no value there. The JDK client that sends the tab's own
+requests refuses a few headers outright (`Host`, `Connection`,
+`Content-Length`); the Log tab says when one is dropped, and Repeater can still
+send them.
+
+**Custom tools, resources and prompts.** A server does not have to list
+everything it will serve: a tool left out of `tools/list` may still run when
+called by name, and a resource may be readable at a URI no listing mentions.
+Each catalog tab has `New custom...`, `Edit` and `Delete` under the list, and
+the same items on its right-click menu:
+
+- A custom tool has a name, an optional description and the arguments the
+  editor starts with. It is sent as `tools/call` under that name.
+- A custom resource has a URI, which may contain `{placeholders}`, and an
+  optional name, description and MIME type. It is read with `resources/read`.
+- A custom prompt has a name and starting arguments. It is fetched with
+  `prompts/get`.
+
+Custom entries are listed after the server's own, marked `(custom)`, and the
+tab titles count them. Send, Send to and the `HTTP` tab treat them like any
+other entry. `Save as custom...` on the argument editor's right-click menu
+opens the form filled in from the call you are editing.
+
+They are saved in Burp's preferences rather than the project, so they survive
+reconnects and restarts and are offered for every server, including before you
+connect.
+
 **Send.** Selecting a tool fills the argument box with a skeleton built from its
 `inputSchema`: required properties first, enums pre-set to their first permitted
 value, types given plausible placeholders. Edit it and press Send. The response
@@ -134,20 +198,25 @@ argument box as its `params`, verbatim. Use it for methods this UI does not wrap
 `logging/setLevel`, `completion/complete`, `resources/subscribe`, or anything
 non-standard a given server has bolted on.
 
-**Send to Burp tools.** The Request row and the Raw method row each have a
-`Send to ▾` menu. It builds the call the editor holds right now as an HTTP
-request on the live session, without sending it from here:
+**Send to Burp tools.** Right-click a catalog entry, the argument editor or the
+raw method field for the same Send to items as Burp's Proxy history. They build
+the call the editor holds right now as an HTTP request on the live session,
+without sending it from here:
 
-- `Repeater` opens it in a Repeater tab named after the tool, for byte-level
-  edits the JSON editor will not let you express: malformed envelopes,
-  duplicated headers, wrong content types.
-- `Intruder` opens it with every argument value already marked as a payload
-  position: string contents between their quotes, numbers, booleans and nulls
-  whole. For a resource it marks the URI, and for a raw method every value in
-  the params. Keys and the envelope are left alone.
-- `Organizer` files it for notes and follow-up.
-- `Repeater: the last request actually sent` is the old "Send last to
-  Repeater": the exact request of the most recent exchange.
+- `Send to Intruder` opens it with every argument value already marked as a
+  payload position: string contents between their quotes, numbers, booleans
+  and nulls whole. For a resource it marks the URI, and for a raw method every
+  value in the params. Keys and the envelope are left alone.
+- `Send to Repeater` opens it in a Repeater tab named after the tool, for
+  byte-level edits the JSON editor will not let you express: malformed
+  envelopes, duplicated headers, wrong content types.
+- `Send to Comparer (request)` and `Send to Organizer` do what they do in
+  Proxy history.
+- `Send last sent request to Repeater` sends the exact request of the most
+  recent exchange instead.
+
+On the argument editor these act on the selected tool, resource or prompt, and
+the `Send as raw method` submenu acts on the raw method row.
 
 **JSON string escape.** A payload containing a quote, a backslash or a newline,
 dropped raw into a JSON string, breaks the envelope, and the server answers
@@ -155,9 +224,10 @@ with a parse error instead of running the tool. In Intruder, add Payload
 processing > Invoke Burp extension > `MCPloit: JSON string escape` to keep each
 payload valid inside the string.
 
-**Send response to Comparer.** Sends the response pane to Comparer. Comparer
-keeps everything it is sent, so send two responses and diff them: the same
-tool with two different arguments, or the same call with and without a header.
+**Comparing responses.** Right-click the response pane and choose
+`Send to Comparer (response)`. Comparer keeps everything it is sent, so send
+two responses and diff them: the same tool with two different arguments, or
+the same call with and without a header.
 
 **HTTP tabs and other extensions.** The Request pane has an `HTTP` tab next to
 `Arguments`, and the Response pane has an `HTTP exchange` tab next to
@@ -175,15 +245,19 @@ extension: build it in the editor, open the `HTTP` tab, and right-click.
 
 **Right-click menus.** Every pane in the tab has one.
 
-- Tools, Resources and Prompts lists: Send to Repeater, Intruder or Organizer,
-  Show as HTTP request, copy the name or URI, copy the raw declaration as JSON,
-  and reset the arguments to the schema skeleton. Right-clicking a row selects
-  it first.
-- Argument editor: cut, copy, paste, Format JSON, the same Send to items for
-  the catalog call, and an `As raw method` submenu for the raw method row.
-- Response: copy, Send response to Comparer, Show HTTP exchange.
-- Selected item, raw method field and Log: copy and select all. The Log menu
-  adds Clear log.
+- Tools, Resources and Prompts lists: the Send to items, Show as HTTP request,
+  copy the name or URI, copy the raw declaration as JSON, reset the arguments,
+  and New, Edit and Delete custom entries. Right-clicking a row selects it
+  first.
+- Argument editor: the Send to items for the selected entry, a
+  `Send as raw method` submenu for the raw method row, Send last sent request
+  to Repeater, Show as HTTP request, Save as custom, Format JSON, and cut, copy
+  and paste.
+- Raw method field: the Send to items for the raw call, Send last sent request
+  to Repeater, Show as HTTP request, and cut, copy and paste.
+- Response: Send to Comparer (response), Send last sent request to Repeater,
+  Show HTTP exchange, and copy.
+- Selected item: copy and Show server info. Log: copy and Clear log.
 
 **Burp's Extensions menu.** Right-click any request whose body is a JSON-RPC
 call, in Repeater, Proxy history, the site map or the HTTP tabs above, and open
@@ -226,6 +300,10 @@ mcp/StreamableHttpTransport.kt
 mcp/SseTransport.kt          background stream reader, id correlation
 mcp/McpSession.kt            handshake, catalog enumeration, typed calls
 mcp/MarkedJson.kt            body serialisation that records Intruder positions
+mcp/CustomCatalog.kt         custom tools, resources and prompts, saved in preferences
+mcp/HeaderOverrides.kt       session header rules and their placeholders
+ui/CustomEntryDialog.kt      the form that creates and edits them
+ui/HeadersPanel.kt           the Session headers tab
 intruder/JsonStringEscapeProcessor.kt
                              Intruder payload processor for JSON strings
 ui/SchemaSkeleton.kt         JSON Schema to argument skeleton

@@ -67,6 +67,12 @@ object ResponseView {
 
         val parts = mutableListOf<String>()
 
+        // initialize carries free text meant for the model in `instructions`.
+        // It is where a server tends to say what it would rather not list, so
+        // it is decoded and shown first rather than left inside the envelope.
+        val instructions = Json.str(result, "instructions")
+        if (instructions.isNotEmpty()) parts.add("[instructions]\n$instructions")
+
         collect(result.get("content") as? JsonArray, parts)
         collect(result.get("contents") as? JsonArray, parts)
 
