@@ -139,6 +139,9 @@ jobs:
           A Burp extension that speaks MCP. Connect to a server, enumerate what it
           exposes, and hand-craft calls against it from inside Burp.
 
+          Built from [MCPloit](https://github.com/Heisenbergg4/mcploit) by
+          Heisenbergg4.
+
           ## Install
 
           Burp > Extensions > Installed > Add > Extension type: Java, then select

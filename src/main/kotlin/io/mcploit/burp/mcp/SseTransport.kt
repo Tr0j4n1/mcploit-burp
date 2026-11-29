@@ -1,6 +1,7 @@
 package io.mcploit.burp.mcp
 
 import burp.api.montoya.MontoyaApi
+import burp.api.montoya.http.message.HttpRequestResponse
 import burp.api.montoya.http.message.requests.HttpRequest
 import com.google.gson.JsonObject
 import java.net.URI
@@ -78,7 +79,27 @@ class SseTransport(
     @Volatile
     private var last: HttpRequest? = null
 
+    @Volatile
+    private var lastPair: HttpRequestResponse? = null
+
     override fun lastRequest(): HttpRequest? = last
+
+    /**
+     * The message POST and its acknowledgement. On this transport the answer
+     * itself arrives on the stream, so the response here is usually a bare 202.
+     */
+    override fun lastExchange(): HttpRequestResponse? = lastPair
+
+    /**
+     * Built against the endpoint the server advertised. A copy sent from
+     * Repeater gets only the POST acknowledgement back in Burp: the actual
+     * answer arrives on this extension's open stream and shows in the Log tab.
+     */
+    override fun buildRequest(body: String): HttpRequest {
+        val endpoint = endpointReady.getNow(null)
+            ?: throw McpTransportException("The server has not advertised its message endpoint yet")
+        return burpRequest("POST", endpoint, body, postHeaders(endpoint))
+    }
 
     override fun open() {
         running = true
@@ -324,10 +345,7 @@ class SseTransport(
         while (true) {
             val headers = postHeaders(target)
 
-            var burpRequest = HttpRequest.httpRequestFromUrl(target)
-                .withMethod("POST")
-                .withBody(body)
-            headers.forEach { (key, value) -> burpRequest = burpRequest.withHeaderSet(key, value) }
+            val burpRequest = burpRequest("POST", target, body, headers)
             last = burpRequest
 
             val builder = java.net.http.HttpRequest.newBuilder()
@@ -389,27 +407,22 @@ class SseTransport(
         return kept
     }
 
-    /** Best-effort site-map visibility for a POST that never went through Burp. */
+    /**
+     * Keeps the exchange for the HTTP exchange view and gives it best-effort
+     * site-map visibility, since the POST never went through Burp.
+     */
     private fun mirrorToSiteMap(request: HttpRequest, response: JdkHttpResponse<String>) {
         try {
-            val raw = StringBuilder("HTTP/1.1 ${response.statusCode()}\r\n")
+            val headers = LinkedHashMap<String, String>()
             response.headers().map().forEach { (key, values) ->
-                // The JDK already de-chunked and fully read the body, so the
-                // original framing headers describe bytes Burp will never see.
-                // A stale Content-Length in particular makes Burp truncate the
-                // body it renders. Drop them and let Burp show what is there.
-                if (key.lowercase() !in FRAMING_HEADERS && values.isNotEmpty()) {
-                    raw.append(key).append(": ").append(values.first()).append("\r\n")
-                }
+                if (values.isNotEmpty()) headers[key] = values.first()
             }
-            raw.append("\r\n").append(response.body())
-
-            val burpResponse = burp.api.montoya.http.message.responses.HttpResponse
-                .httpResponse(raw.toString())
-            api.siteMap().add(
-                burp.api.montoya.http.message.HttpRequestResponse
-                    .httpRequestResponse(request, burpResponse)
+            val exchange = HttpRequestResponse.httpRequestResponse(
+                request,
+                burpResponse(response.statusCode(), headers, response.body()),
             )
+            lastPair = exchange
+            api.siteMap().add(exchange)
         } catch (ignored: Exception) {
             // Visibility is a convenience, never a correctness requirement.
         }

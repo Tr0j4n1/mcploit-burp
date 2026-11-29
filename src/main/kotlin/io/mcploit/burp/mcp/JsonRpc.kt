@@ -15,8 +15,15 @@ object Json {
         .serializeNulls()
         .create()
 
+    /**
+     * serializeNulls matters here, not just for display. Without it Gson drops
+     * any object member whose value is null, so an argument typed as
+     * `{"filter": null}` went out as `{}` and the server never saw the null.
+     * For a tool that exists to send exactly what was typed, that is a bug.
+     */
     val compact: Gson = GsonBuilder()
         .disableHtmlEscaping()
+        .serializeNulls()
         .create()
 
     fun parse(text: String): JsonElement = JsonParser.parseString(text)
