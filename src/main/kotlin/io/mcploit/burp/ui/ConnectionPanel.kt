@@ -91,6 +91,8 @@ class ConnectionPanel(
     initialConfig: ConnectionConfig,
     /** Called whenever [title] may have changed. */
     private val onTitleChanged: (ConnectionPanel) -> Unit,
+    /** Brings this connection's tab to the front of the connection strip. */
+    private val onReveal: (ConnectionPanel) -> Unit = {},
 ) {
 
     private val worker = Executors.newSingleThreadExecutor { runnable ->
@@ -946,6 +948,7 @@ class ConnectionPanel(
      * effort: if Burp's layout differs, the call is still loaded, just unseen.
      */
     private fun reveal() {
+        onReveal(this)
         outerTabs.selectedIndex = 0
         try {
             var child: Component = component

@@ -111,8 +111,9 @@ Credentials are withheld if a redirect carries a request off the origin you
 typed, and the Log tab says so when it happens. The same applies to an SSE
 server whose `endpoint` event advertises another origin.
 
-**Multiple connections.** Each connection gets its own tab, and the strip
-behaves like Repeater's. A fresh tab is just its number; once connected, the
+**Multiple connections.** Each connection gets its own tab, in a strip drawn
+and handled like Repeater's: boxed tabs, an orange underline on the selected
+one, and a `+` after the last. A fresh tab is just its number; once connected, the
 server's name follows, for example `1 · shop` and `2 · 127.0.0.1:9000`.
 
 - Double-click a tab, or right-click it and choose `Rename tab`, to name it
@@ -335,6 +336,7 @@ intruder/JsonStringEscapeProcessor.kt
                              Intruder payload processor for JSON strings
 ui/SchemaSkeleton.kt         JSON Schema to argument skeleton
 ui/McploitTab.kt             the suite tab: one tab per connection, + and close
+ui/ConnectionTabStrip.kt     the connection tabs, drawn to match Repeater's
 ui/ConnectionPanel.kt        one connection: catalog, request, response, log
 ui/SendToMcploitMenu.kt      MCPloit's items in Burp's right-click Extensions menu
 ```
