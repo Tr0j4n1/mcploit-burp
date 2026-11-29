@@ -9,7 +9,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 
 const val CLIENT_NAME = "MCPloit"
-const val CLIENT_VERSION = "0.2.0"
+const val CLIENT_VERSION = "0.3.0"
 const val PREFERRED_PROTOCOL = "2025-06-18"
 
 /** Pages of one list method to walk before giving up on a server's paging. */
@@ -17,13 +17,29 @@ private const val MAX_PAGES = 50
 
 enum class TransportKind { AUTO, STREAMABLE_HTTP, SSE }
 
+/** Where a tool in the catalog came from. */
+enum class ToolOrigin {
+    /** Returned by tools/list. */
+    LISTED,
+
+    /** Not returned by tools/list, but named in the server's own text. */
+    MENTIONED,
+
+    /** Not returned by tools/list; added by the operator or loaded from Burp. */
+    MANUAL,
+}
+
 data class McpTool(
     val name: String,
     val description: String,
     val inputSchema: JsonObject?,
     val raw: JsonObject,
+    val origin: ToolOrigin = ToolOrigin.LISTED,
+    /** For an unlisted tool, why it is in the list at all. */
+    val note: String = "",
 ) {
-    override fun toString(): String = name
+    override fun toString(): String =
+        if (origin == ToolOrigin.LISTED) name else "$name  (not in tools/list)"
 }
 
 data class McpResource(
@@ -70,6 +86,10 @@ data class ServerInfo(
     val protocolVersion: String,
     val capabilities: JsonObject?,
     val instructions: String,
+    /** The whole initialize response envelope, exactly as the server sent it. */
+    val raw: JsonObject,
+    /** The HTTP exchange that carried it, for Burp's editors. */
+    val exchange: HttpRequestResponse?,
 )
 
 /**
@@ -182,6 +202,10 @@ class McpSession(
 
         if (JsonRpc.isError(response)) throw McpErrorException(response)
 
+        // Taken now, before notifications/initialized replaces it as the last
+        // exchange. This is the one the operator will want to look at again.
+        val exchange = active.lastExchange()
+
         val result = Json.obj(response, "result")
             ?: throw McpTransportException("initialize returned no result object")
 
@@ -212,6 +236,8 @@ class McpSession(
             protocolVersion = negotiated,
             capabilities = Json.obj(result, "capabilities"),
             instructions = Json.str(result, "instructions", ""),
+            raw = response,
+            exchange = exchange,
         )
     }
 

@@ -120,6 +120,26 @@ not appear in `resources/list` at all, so a server can look like it exposes
 nothing while still serving them. Templates are marked in the Resources tab and
 you substitute the placeholders yourself before sending.
 
+**Server info.** The connect handshake's response (server name and version,
+negotiated protocol, capabilities, and any `instructions` the server gives the
+model) is shown in the response pane on connect. Press `Server info` in the
+connection bar, or right-click the Selected item pane, to bring it back at any
+time: instructions decoded first, the full envelope below, and the HTTP
+exchange in the `HTTP exchange` tab.
+
+**Tools the list does not show.** A server can leave a tool out of
+`tools/list` without refusing to run it. After every enumeration the extension
+scans the server's instructions and the tool, prompt and resource descriptions
+for tool-like names that `tools/list` did not return: snake_case, camelCase, or
+anything in backticks, leaving out argument names. Each one is added to the
+Tools tab marked `(not in tools/list)`, with the sentence that named it, and
+the tab title counts them. `Add tool by name...`, under the lists or on the
+Tools list's right-click menu, adds any other name. A `tools/call` sent to
+MCPloit from Repeater for a tool the list lacks is added the same way.
+
+None of these is called until you press Send. Their input schema is unknown,
+so the arguments start as `{}` for you to fill in.
+
 **Send.** Selecting a tool fills the argument box with a skeleton built from its
 `inputSchema`: required properties first, enums pre-set to their first permitted
 value, types given plausible placeholders. Edit it and press Send. The response
@@ -226,6 +246,7 @@ mcp/StreamableHttpTransport.kt
 mcp/SseTransport.kt          background stream reader, id correlation
 mcp/McpSession.kt            handshake, catalog enumeration, typed calls
 mcp/MarkedJson.kt            body serialisation that records Intruder positions
+mcp/UnlistedTools.kt         tool names in server text that tools/list leaves out
 intruder/JsonStringEscapeProcessor.kt
                              Intruder payload processor for JSON strings
 ui/SchemaSkeleton.kt         JSON Schema to argument skeleton
