@@ -94,6 +94,8 @@ class McpSession(
     private val api: MontoyaApi,
     val config: ConnectionConfig,
     private val log: (String) -> Unit,
+    /** Header rules shared with the tab, applied after the handshake. */
+    private val overrides: HeaderOverrides = HeaderOverrides(),
 ) {
 
     // Derived views so the rest of this class reads unchanged.
@@ -114,6 +116,10 @@ class McpSession(
     fun lastRequest(): HttpRequest? = transport?.lastRequest()
 
     fun lastExchange(): HttpRequestResponse? = transport?.lastExchange()
+
+    fun nextHeaders(): Map<String, String> = transport?.nextHeaders() ?: emptyMap()
+
+    fun capturedHeaders(): Map<String, String> = transport?.capturedHeaders() ?: emptyMap()
 
     /** Performs transport setup plus the MCP initialize handshake. */
     fun connect(): ServerInfo {
@@ -174,8 +180,8 @@ class McpSession(
     }
 
     private fun build(candidate: TransportKind): McpTransport = when (candidate) {
-        TransportKind.SSE -> SseTransport(api, url, extraHeaders, timeoutMillis, log)
-        else -> StreamableHttpTransport(api, url, extraHeaders, timeoutMillis, log)
+        TransportKind.SSE -> SseTransport(api, url, extraHeaders, timeoutMillis, log, overrides)
+        else -> StreamableHttpTransport(api, url, extraHeaders, timeoutMillis, log, overrides)
     }
 
     private fun handshake(active: McpTransport): ServerInfo {
@@ -267,6 +273,16 @@ class McpSession(
             block()
         } catch (e: McpSessionLostException) {
             val active = transport ?: throw e
+
+            // With the session id overridden, a refusal is the expected result,
+            // and the one the operator is testing for. Re-initialising would
+            // swap the real session out from under them and replay a request
+            // the same rule would break again.
+            if (overrides.touches("Mcp-Session-Id")) {
+                log("[session] server rejected the session; not re-initialising, Mcp-Session-Id is overridden")
+                throw e
+            }
+
             log("[session] server rejected the session (${e.message}); re-initialising once")
 
             (active as? StreamableHttpTransport)?.forgetSession()

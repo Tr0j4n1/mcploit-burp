@@ -37,6 +37,7 @@ class SseTransport(
     private val extraHeaders: Map<String, String>,
     private val timeoutMillis: Long,
     private val log: (String) -> Unit,
+    private val overrides: HeaderOverrides = HeaderOverrides(),
 ) : McpTransport {
 
     override val name: String = "HTTP + SSE"
@@ -98,8 +99,16 @@ class SseTransport(
     override fun buildRequest(body: String): HttpRequest {
         val endpoint = endpointReady.getNow(null)
             ?: throw McpTransportException("The server has not advertised its message endpoint yet")
-        return burpRequest("POST", endpoint, body, postHeaders(endpoint))
+        return burpRequest("POST", endpoint, body, postHeaders(endpoint, overridableBody(body)))
     }
+
+    /** Response headers from this origin, latest value per lowercased name. */
+    private val captured = ConcurrentHashMap<String, String>()
+
+    override fun nextHeaders(): Map<String, String> =
+        endpointReady.getNow(null)?.let { postHeaders(it, true) } ?: emptyMap()
+
+    override fun capturedHeaders(): Map<String, String> = HashMap(captured)
 
     override fun open() {
         running = true
@@ -256,7 +265,7 @@ class SseTransport(
         val endpoint = awaitEndpoint(timeoutMillis)
         val body = Json.compact.toJson(message)
         log("--> $body")
-        val response = postToEndpoint(endpoint, body, timeoutMillis)
+        val response = postToEndpoint(endpoint, body, timeoutMillis, overridable(message))
         if (response.status !in 200..299) {
             throw McpTransportException("HTTP ${response.status} sending notification to $endpoint")
         }
@@ -278,7 +287,7 @@ class SseTransport(
 
         log("--> $body")
         val response = try {
-            postToEndpoint(endpoint, body, remainingMillis(deadline))
+            postToEndpoint(endpoint, body, remainingMillis(deadline), overridable(message))
         } catch (e: Exception) {
             pending.remove(id)
             throw e
@@ -338,12 +347,12 @@ class SseTransport(
      * the exchange is mirrored to the site map so it stays visible under
      * Target > Site map.
      */
-    private fun postToEndpoint(endpoint: String, body: String, timeoutMillis: Long): PostReply {
+    private fun postToEndpoint(endpoint: String, body: String, timeoutMillis: Long, overridable: Boolean): PostReply {
         var target = endpoint
         var hops = 0
 
         while (true) {
-            val headers = postHeaders(target)
+            val headers = postHeaders(target, overridable)
 
             val burpRequest = burpRequest("POST", target, body, headers)
             last = burpRequest
@@ -366,6 +375,14 @@ class SseTransport(
                 throw McpTransportException("POST to $target failed: ${describe(e)}", e)
             }
 
+            // Only from the operator's own origin: a host a redirect or the
+            // endpoint event led to must not choose what a rule sends back.
+            if (sameOrigin(sseUrl, target)) {
+                response.headers().map().forEach { (key, values) ->
+                    if (values.isNotEmpty()) captured[key.lowercase()] = values.first()
+                }
+            }
+
             mirrorToSiteMap(burpRequest, response)
 
             if (response.statusCode() !in REDIRECT_CODES) {
@@ -385,7 +402,7 @@ class SseTransport(
     }
 
     /** Headers for one message POST, scoped to wherever the URL now points. */
-    private fun postHeaders(target: String): Map<String, String> {
+    private fun postHeaders(target: String, overridable: Boolean): Map<String, String> {
         val headers = LinkedHashMap<String, String>()
         headers["Content-Type"] = "application/json"
         // The 2024-11-05 transport answers over the stream and does not require
@@ -396,10 +413,13 @@ class SseTransport(
         headers["Accept"] = "application/json, text/event-stream"
         protocolVersion?.let { headers["MCP-Protocol-Version"] = it }
         extraHeaders.forEach { (key, value) -> headers[key] = value }
+        // This transport carries its session in the endpoint URL rather than a
+        // header, so {session} has nothing to fill in here.
+        if (overridable) overrides.apply(headers, null, captured)
 
         if (sameOrigin(sseUrl, target)) return headers
 
-        val kept = withoutCredentials(headers, extraHeaders.keys)
+        val kept = withoutCredentials(headers, extraHeaders.keys + overrides.names())
         val dropped = headers.keys - kept.keys
         if (dropped.isNotEmpty() && warned.add(target)) {
             log("[sse] $target is off the origin of $sseUrl, withholding: ${dropped.joinToString(", ")}")

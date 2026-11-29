@@ -48,7 +48,35 @@ interface McpTransport {
      */
     fun buildRequest(body: String): HttpRequest
 
+    /** The headers the next message would carry, header rules applied. */
+    fun nextHeaders(): Map<String, String>
+
+    /**
+     * Response headers seen on this session's own origin, latest value per
+     * name, names lowercased. What `{response:Name}` in a header rule reads.
+     */
+    fun capturedHeaders(): Map<String, String>
+
     fun close()
+}
+
+/**
+ * The handshake: sent exactly as the protocol defines it, without header
+ * rules. A rule that tampers with the session id must not also stop the
+ * session from being created, or be applied to the request that creates it.
+ */
+internal val HANDSHAKE_METHODS = setOf("initialize", "notifications/initialized")
+
+/** True when header rules apply to [message]. */
+internal fun overridable(message: JsonObject): Boolean =
+    Json.str(message, "method") !in HANDSHAKE_METHODS
+
+/** The same, for a body already serialised. Unparseable bodies get the rules. */
+internal fun overridableBody(body: String): Boolean = try {
+    val parsed = Json.parse(body)
+    !parsed.isJsonObject || overridable(parsed.asJsonObject)
+} catch (e: Exception) {
+    true
 }
 
 /**

@@ -21,6 +21,7 @@ import io.mcploit.burp.mcp.McpTool
 import io.mcploit.burp.mcp.PreparedRequest
 import io.mcploit.burp.mcp.CustomCatalog
 import io.mcploit.burp.mcp.CustomKind
+import io.mcploit.burp.mcp.HeaderOverrides
 import io.mcploit.burp.mcp.describe
 import java.awt.BorderLayout
 import java.awt.Color
@@ -115,11 +116,8 @@ class McpClientTab(private val api: MontoyaApi) {
     private val argumentArea = JTextArea()
     private val responseArea = JTextArea()
     private val sendButton = JButton("Send")
-    private val sendToButton = JButton("Send to \u25BE")
     private val rawMethodField = JTextField("", 22)
     private val rawSendButton = JButton("Send raw method")
-    private val rawSendToButton = JButton("Send to \u25BE")
-    private val comparerButton = JButton("Send response to Comparer")
 
     private val logArea = JTextArea()
     private val outerTabs = JTabbedPane()
@@ -129,6 +127,10 @@ class McpClientTab(private val api: MontoyaApi) {
 
     /** What the server listed at the last enumeration; null while disconnected. */
     private var listed: Catalog? = null
+
+    /** Header rules, shared by every session this tab opens so they survive a reconnect. */
+    private val overrides = HeaderOverrides()
+    private val headersPanel = HeadersPanel(overrides, { session }, { statusLabel.text = it })
 
     // Burp's own message editors rather than text areas, for their right-click
     // menu: it is Burp's full one, with Send to Repeater, Intruder, Comparer and
@@ -206,9 +208,13 @@ class McpClientTab(private val api: MontoyaApi) {
         customEditButton.addActionListener { onEditCustom() }
         customDeleteButton.addActionListener { onDeleteCustom() }
         sendButton.addActionListener { onSendPressed() }
-        attachSendToMenu(sendToButton, ::catalogSpec)
-        attachSendToMenu(rawSendToButton, ::rawSpec)
-        comparerButton.addActionListener { onComparerPressed() }
+        sendButton.toolTipText = "Right-click the editor or a catalog entry for Send to Intruder, Repeater, Comparer and Organizer"
+        rawSendButton.toolTipText = "Right-click the method field for Send to Intruder, Repeater, Comparer and Organizer"
+        // Burp's own orange, as on Repeater's Send button, so the one control
+        // that actually sends stands out from the rest of the row.
+        sendButton.background = Color(0xFF, 0x66, 0x33)
+        sendButton.foreground = Color.WHITE
+        sendButton.font = sendButton.font.deriveFont(Font.BOLD)
         rawSendButton.addActionListener { onRawSendPressed() }
         attachContextMenus()
 
@@ -232,7 +238,6 @@ class McpClientTab(private val api: MontoyaApi) {
         val argumentHeader = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
         argumentHeader.add(argumentLabel)
         argumentHeader.add(sendButton)
-        argumentHeader.add(sendToButton)
 
         val argumentBlock = JPanel(BorderLayout())
         argumentBlock.minimumSize = Dimension(0, 0)
@@ -249,7 +254,6 @@ class McpClientTab(private val api: MontoyaApi) {
         rawRow.add(JLabel("Raw method"))
         rawRow.add(rawMethodField)
         rawRow.add(rawSendButton)
-        rawRow.add(rawSendToButton)
         rawRow.add(JLabel("uses the params below verbatim"))
         argumentBlock.add(rawRow, BorderLayout.SOUTH)
 
@@ -257,14 +261,10 @@ class McpClientTab(private val api: MontoyaApi) {
         val responseScroll = JScrollPane(responseArea)
         responseScroll.minimumSize = Dimension(0, 0)
 
-        val responseHeader = JPanel(FlowLayout(FlowLayout.LEFT, 6, 2))
-        responseHeader.add(comparerButton)
-
         val responsePane = JPanel(BorderLayout())
         responsePane.border = BorderFactory.createTitledBorder("Response")
         responsePane.minimumSize = Dimension(0, 0)
         responsePane.preferredSize = Dimension(500, 260)
-        responsePane.add(responseHeader, BorderLayout.NORTH)
         val exchangeSplit = JSplitPane(
             JSplitPane.HORIZONTAL_SPLIT,
             exchangeRequestEditor.uiComponent(),
@@ -318,7 +318,11 @@ class McpClientTab(private val api: MontoyaApi) {
         logPanel.add(logButtons, BorderLayout.SOUTH)
 
         outerTabs.addTab("Client", clientPanel)
+        outerTabs.addTab("Session headers", headersPanel.component)
         outerTabs.addTab("Log", logPanel)
+        outerTabs.addChangeListener {
+            if (outerTabs.selectedComponent === headersPanel.component) headersPanel.refresh()
+        }
         outerTabs.addTab("About", aboutPanel(mono))
 
         showCatalog(null)
@@ -408,6 +412,7 @@ class McpClientTab(private val api: MontoyaApi) {
                 statusLabel.text = "Not connected"
                 showCatalog(null)
                 clearRequestPanes()
+                headersPanel.refresh()
                 showExchange(null)
                 previewEditor.request = HttpRequest.httpRequest()
                 previewLabel.text = " "
@@ -421,7 +426,7 @@ class McpClientTab(private val api: MontoyaApi) {
         statusLabel.text = "Connecting..."
 
         worker.submit {
-            val candidate = McpSession(api, config, this::log)
+            val candidate = McpSession(api, config, this::log, overrides)
             try {
                 val info = candidate.connect()
                 val catalog = candidate.enumerate()
@@ -438,6 +443,7 @@ class McpClientTab(private val api: MontoyaApi) {
                         detailArea.text = "Server instructions:\n\n${info.instructions}"
                     }
                     showServerInfo(candidate)
+                    headersPanel.refresh()
                 }
             } catch (e: Exception) {
                 candidate.disconnect()
@@ -480,6 +486,7 @@ class McpClientTab(private val api: MontoyaApi) {
             SwingUtilities.invokeLater {
                 responseArea.text = text
                 showExchange(exchange)
+                headersPanel.refresh()
             }
         }
     }
@@ -499,8 +506,6 @@ class McpClientTab(private val api: MontoyaApi) {
 
         sendButton.isEnabled = connected
         rawSendButton.isEnabled = connected
-        sendToButton.isEnabled = connected
-        rawSendToButton.isEnabled = connected
 
         if (!connected) {
             urlLabel.text = ""
@@ -736,6 +741,7 @@ class McpClientTab(private val api: MontoyaApi) {
                 responseArea.text = rendered
                 responseArea.caretPosition = 0
                 showExchange(exchange)
+                headersPanel.refresh()
                 sendButton.isEnabled = session != null
                 rawSendButton.isEnabled = session != null
             }
@@ -760,27 +766,24 @@ class McpClientTab(private val api: MontoyaApi) {
      * last sent, so a call can go to Repeater or Intruder without first being
      * fired from here.
      */
-    private fun attachSendToMenu(button: JButton, spec: () -> CallSpec?) {
-        button.addActionListener {
-            val menu = JPopupMenu()
-            addSendItems(menu, spec, "")
-            menu.addSeparator()
-            menu.add(
-                menuItem("Repeater: the last request actually sent", session?.lastRequest() != null) {
-                    onRepeaterPressed()
-                }
-            )
-            menu.show(button, 0, button.height)
-        }
+    /**
+     * The Send to items for one call source, in the order and wording of
+     * Burp's own Proxy history menu. Enabled only while connected, because the
+     * request carries the live session's id.
+     */
+    private fun addSendItems(menu: JComponent, spec: () -> CallSpec?) {
+        val connected = session != null
+        val intruder = menuItem("Send to Intruder", connected) { toIntruder(spec) }
+        intruder.toolTipText = "Argument values are marked as payload positions"
+        menu.add(intruder)
+        menu.add(menuItem("Send to Repeater", connected) { toRepeater(spec) })
+        menu.add(menuItem("Send to Comparer (request)", connected) { toComparer(spec) })
+        menu.add(menuItem("Send to Organizer", connected) { toOrganizer(spec) })
     }
 
-    /** Repeater, Intruder and Organizer for one call source, enabled only while connected. */
-    private fun addSendItems(menu: JComponent, spec: () -> CallSpec?, prefix: String) {
-        val connected = session != null
-        menu.add(menuItem("${prefix}Repeater", connected) { toRepeater(spec) })
-        menu.add(menuItem("${prefix}Intruder, with argument values marked as positions", connected) { toIntruder(spec) })
-        menu.add(menuItem("${prefix}Organizer", connected) { toOrganizer(spec) })
-    }
+    /** The exact request of the most recent exchange, rather than the editor's call. */
+    private fun lastRequestItem(): JMenuItem =
+        menuItem("Send last sent request to Repeater", session?.lastRequest() != null) { onRepeaterPressed() }
 
     private fun menuItem(label: String, enabled: Boolean = true, action: () -> Unit): JMenuItem {
         val item = JMenuItem(label)
@@ -827,6 +830,12 @@ class McpClientTab(private val api: MontoyaApi) {
         val (call, prepared) = prepare(spec) ?: return
         api.organizer().sendToOrganizer(prepared.request)
         statusLabel.text = "Sent ${describeCall(call)} to Organizer"
+    }
+
+    private fun toComparer(spec: () -> CallSpec?) {
+        val (call, prepared) = prepare(spec) ?: return
+        api.comparer().sendToComparer(prepared.request.toByteArray())
+        statusLabel.text = "Sent ${describeCall(call)} to Comparer"
     }
 
     /**
@@ -1181,32 +1190,37 @@ class McpClientTab(private val api: MontoyaApi) {
         )
 
         onRightClick(argumentArea) {
-            val menu = textMenu(argumentArea)
+            val menu = JPopupMenu()
+            addSendItems(menu, ::catalogSpec)
+
+            val raw = JMenu("Send as raw method")
+            raw.isEnabled = rawMethodField.text.isNotBlank()
+            addSendItems(raw, ::rawSpec)
+            raw.addSeparator()
+            raw.add(menuItem("Show as HTTP request") { showPreview(PREVIEW_RAW) })
+            menu.add(raw)
+            menu.add(lastRequestItem())
+
             menu.addSeparator()
+            menu.add(menuItem("Show as HTTP request") { showPreview(PREVIEW_CATALOG) })
+            menu.add(menuItem("Save as custom ${currentKind().noun}...") { onSaveAsCustom() })
             // Enabled only for something that looks like JSON. On the Resources
             // tab this box holds a bare URI, which Gson's lenient parser would
             // happily turn into a quoted string.
             val looksLikeJson = argumentArea.text.trimStart().let { it.startsWith("{") || it.startsWith("[") }
             menu.add(menuItem("Format JSON", looksLikeJson) { formatArguments() })
             menu.addSeparator()
-            addSendItems(menu, ::catalogSpec, "Send to ")
-            menu.add(menuItem("Show as HTTP request") { showPreview(PREVIEW_CATALOG) })
-            menu.add(menuItem("Save as custom ${currentKind().noun}...") { onSaveAsCustom() })
-
-            val raw = JMenu("As raw method")
-            raw.isEnabled = rawMethodField.text.isNotBlank()
-            addSendItems(raw, ::rawSpec, "Send to ")
-            raw.add(menuItem("Show as HTTP request") { showPreview(PREVIEW_RAW) })
-            menu.add(raw)
-            menu
+            textMenu(argumentArea, menu)
         }
 
         onRightClick(responseArea) {
-            val menu = textMenu(responseArea)
+            val menu = JPopupMenu()
+            menu.add(menuItem("Send to Comparer (response)", responseArea.text.isNotBlank()) { onComparerPressed() })
+            menu.add(lastRequestItem())
             menu.addSeparator()
-            menu.add(menuItem("Send response to Comparer", responseArea.text.isNotBlank()) { onComparerPressed() })
             menu.add(menuItem("Show HTTP exchange") { responseTabs.selectedIndex = RESPONSE_TAB_EXCHANGE })
-            menu
+            menu.addSeparator()
+            textMenu(responseArea, menu)
         }
 
         onRightClick(detailArea) {
@@ -1215,7 +1229,15 @@ class McpClientTab(private val api: MontoyaApi) {
             menu.add(menuItem("Show server info", session != null) { onServerInfoPressed() })
             menu
         }
-        onRightClick(rawMethodField) { textMenu(rawMethodField) }
+        onRightClick(rawMethodField) {
+            val menu = JPopupMenu()
+            addSendItems(menu, ::rawSpec)
+            menu.add(lastRequestItem())
+            menu.addSeparator()
+            menu.add(menuItem("Show as HTTP request", rawMethodField.text.isNotBlank()) { showPreview(PREVIEW_RAW) })
+            menu.addSeparator()
+            textMenu(rawMethodField, menu)
+        }
 
         onRightClick(logArea) {
             val menu = textMenu(logArea)
@@ -1236,7 +1258,7 @@ class McpClientTab(private val api: MontoyaApi) {
         onRightClick(list, before = { point -> selectRowAt(list, point) }) {
             val item: T? = list.selectedValue
             val menu = JPopupMenu()
-            addSendItems(menu, ::catalogSpec, "Send to ")
+            addSendItems(menu, ::catalogSpec)
             menu.add(menuItem("Show as HTTP request", item != null) { showPreview(PREVIEW_CATALOG) })
             menu.addSeparator()
             menu.add(menuItem(copyLabel, item != null) { item?.let { copyToClipboard(copyValue(it)) } })
@@ -1283,8 +1305,8 @@ class McpClientTab(private val api: MontoyaApi) {
         })
     }
 
-    private fun textMenu(field: JTextComponent): JPopupMenu {
-        val menu = JPopupMenu()
+    /** Cut, copy, paste and select all, added to [menu] or to a new one. */
+    private fun textMenu(field: JTextComponent, menu: JPopupMenu = JPopupMenu()): JPopupMenu {
         val selected = field.selectionStart != field.selectionEnd
         if (field.isEditable) menu.add(menuItem("Cut", selected) { field.cut() })
         menu.add(menuItem("Copy", selected) { field.copy() })
